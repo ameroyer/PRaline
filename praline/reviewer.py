@@ -108,6 +108,16 @@ def _build_review_prompt(
     return base
 
 
+def _session_name(repo_dir: Path, repo: str, pr: PRInfo) -> str:
+    """Name this review's Claude session, under claude_client.SESSION_PREFIX.
+
+    The pass number is counted from the review log, so a re-review of the same
+    PR reads "(review 2)". Only facts PRaline holds go in: the PR title is
+    written by whoever opened the PR, and this string reaches argv."""
+    passes = sum(1 for e in config.load_review_log(repo_dir) if e.get("number") == pr.number)
+    return f"{repo} PR #{pr.number} (review {passes + 1})"
+
+
 def log_review(repo_dir: Path, pr: PRInfo, review: dict, items: list[dict]) -> None:
     """Record this review in `.praline/review_log.json`, the memory that
     _format_review_log feeds back into later prompts."""
@@ -241,15 +251,22 @@ def review_pr(
 
     system_prompt = _build_review_prompt(repo_dir, custom_prompt, pr, level)
     user_msg = _build_user_msg(repo, pr, f"### Diff\n```diff\n{diff}\n```")
+    name = _session_name(repo_dir, repo, pr)
     if hardness.explores(level):
-        raw = _ask_in_checkout(repo_dir, repo, pr, system_prompt, user_msg, model)
+        raw = _ask_in_checkout(repo_dir, repo, pr, system_prompt, user_msg, model, name)
     else:
-        raw = claude_client.ask(system_prompt, user_msg, model=model)
+        raw = claude_client.ask(system_prompt, user_msg, model=model, session_name=name)
     return claude_client.extract_json(raw)
 
 
 def _ask_in_checkout(
-    repo_dir: Path, repo: str, pr: PRInfo, system_prompt: str, user_msg: str, model: str
+    repo_dir: Path,
+    repo: str,
+    pr: PRInfo,
+    system_prompt: str,
+    user_msg: str,
+    model: str,
+    name: str,
 ) -> str:
     """Run the review from a temporary read-only checkout of the PR head, so
     Claude can Read/Glob/Grep the code the diff sits in.
@@ -262,7 +279,7 @@ def _ask_in_checkout(
         worktree = add_pr_worktree(repo_dir, pr.head_sha)
     except Exception as e:
         print(_c(f"  · no checkout to explore ({e}); reviewing the diff alone.", DIM))
-        return claude_client.ask(system_prompt, user_msg, model=model)
+        return claude_client.ask(system_prompt, user_msg, model=model, session_name=name)
 
     print(_c("  Reading the repo around the diff...", DIM))
     try:
@@ -272,6 +289,7 @@ def _ask_in_checkout(
             model=model,
             timeout=claude_client.EXPLORE_TIMEOUT_S,
             readable=worktree,
+            session_name=name,
         )
     finally:
         remove_pr_worktree(repo_dir, worktree)
@@ -295,6 +313,7 @@ def _review_huge_pr(
     mode the PR head is additionally checked out in a temporary worktree and
     Claude navigates it with read-only tools, paging through the diff from a
     scratch file, so the review survives diffs that would not fit in context."""
+    name = _session_name(repo_dir, repo, pr)
     print(_c(f"⚠ Huge PR, careful: #{pr.number} exceeds GitHub's diff API limits.", YELLOW))
     print(_c("  Falling back to a local git diff (fetching the PR head from origin)...", DIM))
     fetch_pr_refs(repo_dir, repo, pr)
@@ -323,7 +342,7 @@ def _review_huge_pr(
     if not explore:
         user_msg = _build_user_msg(repo, pr, f"### Diff\n```diff\n{diff}\n```")
         system_prompt = _build_review_prompt(repo_dir, custom_prompt, pr, level)
-        raw = claude_client.ask(system_prompt, user_msg, model=model)
+        raw = claude_client.ask(system_prompt, user_msg, model=model, session_name=name)
         return claude_client.extract_json(raw)
 
     worktree = add_pr_worktree(repo_dir, pr.head_sha)
@@ -343,6 +362,7 @@ def _review_huge_pr(
             model=model,
             timeout=claude_client.EXPLORE_TIMEOUT_S,
             readable=worktree,
+            session_name=name,
         )
     finally:
         remove_pr_worktree(repo_dir, worktree)

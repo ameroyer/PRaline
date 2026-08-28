@@ -73,6 +73,7 @@ def scan_codebase(repo_dir: Path, model: str) -> str:
         model=model,
         timeout=claude_client.EXPLORE_TIMEOUT_S,
         readable=repo_dir,
+        session_name=f"{repo_dir.name} codebase scan",
     )
     return _strip_preamble(raw)
 
@@ -107,7 +108,14 @@ def build_repo_knowledge(repo_dir: Path, repo: str, model: str) -> str:
 """
     if previous:
         user_msg += f"\n## PREVIOUS KNOWLEDGE BASE (update this, don't discard it)\n\n{previous}\n"
-    return _strip_preamble(claude_client.ask(prompts.INIT_REPO_PROMPT, user_msg, model=model))
+    return _strip_preamble(
+        claude_client.ask(
+            prompts.INIT_REPO_PROMPT,
+            user_msg,
+            model=model,
+            session_name=f"{repo} knowledge base",
+        )
+    )
 
 
 def build_pr_history(repo: str, repo_dir: Path, since_days: int, model: str) -> str:
@@ -128,7 +136,12 @@ def build_pr_history(repo: str, repo_dir: Path, since_days: int, model: str) -> 
     user_msg = "\n---\n".join(pr_summaries)
     if previous:
         user_msg += f"\n---\n## PREVIOUS PR HISTORY (update this, don't discard it)\n\n{previous}\n"
-    raw = claude_client.ask(prompts.INIT_PR_HISTORY_PROMPT, user_msg, model=model)
+    raw = claude_client.ask(
+        prompts.INIT_PR_HISTORY_PROMPT,
+        user_msg,
+        model=model,
+        session_name=f"{repo} PR history",
+    )
     return _linkify_pr_refs(_strip_preamble(raw), repo)
 
 

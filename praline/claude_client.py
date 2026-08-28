@@ -121,6 +121,11 @@ _CREDENTIAL_ENV_VARS = (
     FETCH_TOKEN_ENV,
 )
 
+# Prepended to every session name. Callers supply the tail ("owner/repo PR #12
+# (review 2)"); the prefix lives here so one grep over `/resume` finds every
+# session PRaline started, and no call site can spell it differently.
+SESSION_PREFIX = "PRaline: "
+
 
 def _clean_env() -> dict:
     """The current environment minus PRaline's credentials."""
@@ -131,6 +136,7 @@ def ask(
     system_prompt: str,
     user_message: str,
     model: str,
+    session_name: str,
     timeout: int = DEFAULT_TIMEOUT_S,
     readable: Path | None = None,
 ) -> str:
@@ -143,7 +149,12 @@ def ask(
     `readable` is the single directory this turn may read, and the directory it
     runs in. Leave it None, as most callers do, and the turn gets no tools at
     all. There is deliberately no way to ask for a tool without naming the
-    directory it is confined to."""
+    directory it is confined to.
+
+    `session_name` names the turn (see SESSION_PREFIX) and is required, because
+    the alternative is a hex id in a list of them. Build it from what PRaline
+    already knows, never from PR text: a title is written by whoever opened the
+    PR, and a name goes into argv, where the diff deliberately does not."""
     budget.guard()
     allow = _read_only_rules(readable) if readable else ""
     cmd = [
@@ -154,6 +165,7 @@ def ask(
         "--allowedTools", allow,
         "--disallowedTools", _SECRET_DENY_RULES,
         *_ISOLATION_ARGS,
+        "--name", SESSION_PREFIX + session_name,
         "--system-prompt", system_prompt,
     ]
     try:

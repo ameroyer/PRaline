@@ -741,10 +741,20 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
 <pre><code>claude -p --output-format json --model &lt;model&gt; \
        --allowedTools &lt;scoped-read-rules&gt; --disallowedTools &lt;secret-globs&gt; \
        --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
-       --system-prompt &lt;prompt&gt;</code></pre>
+       --name &lt;session name&gt; --system-prompt &lt;prompt&gt;</code></pre>
       <p>Details worth knowing before you modify it:</p>
       <ul>
         <li>The user message (typically a large diff) is piped via <strong>stdin</strong>, not argv. Large diffs exceed the OS argument size limit (<code>E2BIG</code>) otherwise.</li>
+        <li><strong>Every turn is named, and the name is required.</strong> <code>session_name</code>
+        is what the session is called in <code>/resume</code>, the prompt box and the terminal title,
+        instead of a hex id. Callers pass the tail only; <code>ask()</code> prepends
+        <code>SESSION_PREFIX</code>, so one grep finds every session PRaline started and no call site
+        can spell the prefix differently. Reviews get
+        <code>PRaline: owner/repo PR #12 (review 2)</code> from
+        <code>reviewer._session_name()</code>, which counts earlier passes over that PR in the review
+        log; the knowledge base, PR history, codebase scan and module map name themselves. Build a
+        name from what PRaline already knows, never from PR text: a name goes into argv, where the
+        diff deliberately does not, and a PR title is written by whoever opened the PR.</li>
         <li><strong>There are exactly two call shapes, and the confinement is structural.</strong>
         <code>ask()</code> takes <code>readable</code>, one directory, and there is no
         <code>tools=</code> parameter any more. Omit it, as reviews and update passes do, and the turn

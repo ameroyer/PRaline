@@ -25,6 +25,7 @@ This is meant as a lighter, more "human friendly" quick first review, than e.g. 
 - Optionally posts the result to Slack, in a group chat with the PR author and you, plus a round-up DM to you
 - Puts you back on the PR's reviewer list when it's done, so approving is two clicks
 - Draws the repo's module map into the HTML knowledge base, so you can see the shape of the code
+- Names the Claude sessions it starts, so `/resume` shows `PRaline: owner/repo PR #12 (review 2)` instead of a hex id
 - Runs as an MCP server, so you can just ask Claude to do any of the above
 - Or runs unattended, watching a repo and reviewing PRs as they arrive, under a token budget you set
 - Never touches code: read-only on contents, comment/issue-only on GitHub

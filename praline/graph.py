@@ -80,6 +80,7 @@ def build(repo_dir: Path, model: str) -> dict:
         model=model,
         timeout=claude_client.EXPLORE_TIMEOUT_S,
         readable=repo_dir,
+        session_name=f"{repo_dir.name} module map",
     )
     return normalize(claude_client.extract_json(raw, "module map"))
 
