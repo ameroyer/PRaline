@@ -25,6 +25,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 from . import budget
@@ -132,6 +133,25 @@ def _clean_env() -> dict:
     return {k: v for k, v in os.environ.items() if k not in _CREDENTIAL_ENV_VARS}
 
 
+def _write_system_prompt(system_prompt: str) -> Path:
+    """Put the system prompt in a private temporary file, for `--system-prompt-file`.
+
+    Linux caps a single argv entry at 128 KiB (MAX_ARG_STRLEN), whatever
+    `getconf ARG_MAX` says. The system prompt carries the knowledge base, the
+    PR history lessons and the review log, so it grows with the repo and blows
+    that cap with `[Errno 7] Argument list too long` on any repo whose
+    knowledge base got big. It leaves argv for the same reason the diff does.
+
+    Never inside the checkout being reviewed: `readable` is the working
+    directory there, and a file dropped in it is one the model could read, one
+    a `git status` would show, and one that outlives the review if we crash
+    between writing and deleting it."""
+    fd, path = tempfile.mkstemp(prefix="praline-system-prompt-", suffix=".md")
+    with os.fdopen(fd, "w") as f:
+        f.write(system_prompt)
+    return Path(path)
+
+
 def ask(
     system_prompt: str,
     user_message: str,
@@ -142,9 +162,10 @@ def ask(
 ) -> str:
     """Run one headless Claude Code turn and return the raw text result.
 
-    The user message (e.g. a PR diff) is passed via stdin rather than argv —
-    large diffs blow past the OS argv size limit (E2BIG) if passed as an
-    argument instead.
+    Nothing that grows with the repo goes into argv. The user message (e.g. a
+    PR diff) is piped through stdin and the system prompt through a temporary
+    file (see _write_system_prompt); either one as an argument means E2BIG,
+    "[Errno 7] Argument list too long", once it passes 128 KiB.
 
     `readable` is the single directory this turn may read, and the directory it
     runs in. Leave it None, as most callers do, and the turn gets no tools at
@@ -157,6 +178,7 @@ def ask(
     PR, and a name goes into argv, where the diff deliberately does not."""
     budget.guard()
     allow = _read_only_rules(readable) if readable else ""
+    prompt_file = _write_system_prompt(system_prompt)
     cmd = [
         "claude",
         "-p",
@@ -166,7 +188,7 @@ def ask(
         "--disallowedTools", _SECRET_DENY_RULES,
         *_ISOLATION_ARGS,
         "--name", SESSION_PREFIX + session_name,
-        "--system-prompt", system_prompt,
+        "--system-prompt-file", str(prompt_file),
     ]
     try:
         result = subprocess.run(
@@ -184,6 +206,8 @@ def ask(
             f"claude CLI timed out after {timeout}s (model={model}).\n"
             f"stderr so far: {stderr[:2000] or '(empty)'}"
         )
+    finally:
+        prompt_file.unlink(missing_ok=True)
 
     if result.returncode != 0:
         raise RuntimeError(

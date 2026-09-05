@@ -741,10 +741,19 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
 <pre><code>claude -p --output-format json --model &lt;model&gt; \
        --allowedTools &lt;scoped-read-rules&gt; --disallowedTools &lt;secret-globs&gt; \
        --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
-       --name &lt;session name&gt; --system-prompt &lt;prompt&gt;</code></pre>
+       --name &lt;session name&gt; --system-prompt-file &lt;temp file&gt;</code></pre>
       <p>Details worth knowing before you modify it:</p>
       <ul>
-        <li>The user message (typically a large diff) is piped via <strong>stdin</strong>, not argv. Large diffs exceed the OS argument size limit (<code>E2BIG</code>) otherwise.</li>
+        <li><strong>Nothing that grows with the repo goes into argv.</strong> Linux caps a single
+        argv entry at 128 KiB (<code>MAX_ARG_STRLEN</code>), whatever <code>getconf ARG_MAX</code>
+        reports, and both of the big strings pass that on a real repo. The user message (typically a
+        large diff) is piped through <strong>stdin</strong>. The system prompt carries the knowledge
+        base, the PR history lessons and the review log, so it grows with the repo; it goes through a
+        0600 temp file written by <code>_write_system_prompt</code> and deleted in a
+        <code>finally</code>. Passing either as an argument fails with
+        <code>[Errno 7] Argument list too long</code>, and it fails <em>later</em> the smaller your
+        knowledge base is, which is why it first showed up in monitor mode. If you add another
+        argument, keep it bounded.</li>
         <li><strong>Every turn is named, and the name is required.</strong> <code>session_name</code>
         is what the session is called in <code>/resume</code>, the prompt box and the terminal title,
         instead of a hex id. Callers pass the tail only; <code>ask()</code> prepends
