@@ -115,8 +115,19 @@ def post(
             f"#{number} has new commits since this draft ({data['head_sha'][:7]} -> "
             f"{pr.head_sha[:7]}). Review it again rather than post comments on old code."
         )
-    post_accepted_comments(repo, pr, chosen)
-    log_review(repo_dir, pr, data["review"], chosen)
+    failed = {id(c) for c in post_accepted_comments(repo, pr, chosen)}
+    posted = [c for c in chosen if id(c) not in failed]
+    if posted:
+        log_review(repo_dir, pr, data["review"], posted)
+    if failed:
+        # Keep what did not go out, and only that, so a retry cannot post twice.
+        sent = {id(c) for c in posted}
+        remaining = [item for item in items if id(item) not in sent]
+        _path(repo_dir, number).write_text(json.dumps({**data, "items": remaining}, indent=2))
+        raise ValueError(
+            f"{len(failed)} of {len(chosen)} comment(s) failed to post. They stay in the draft; "
+            f"the {len(posted)} posted are no longer in it."
+        )
     discard(repo_dir, number)
     if request_review:
         rerequest_review(repo, pr, check_auth())

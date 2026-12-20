@@ -203,6 +203,11 @@ def _clean(value, limit: int) -> str:
     return str(value or "").strip()[:limit]
 
 
+def _title(value) -> str:
+    """A title on one line: it is a header field, and a newline would end it."""
+    return " ".join(str(value or "").split())[:MAX_TITLE]
+
+
 def _unique_slug(section: str, slug: str, taken) -> str:
     """`slug`, or `slug-2`, `slug-3`... until its id is not in `taken`."""
     candidate, n = slug, 2
@@ -250,7 +255,7 @@ def apply(
             continue
         updated = replace(
             entry,
-            title=_clean(u.get("title"), MAX_TITLE) or entry.title,
+            title=_title(u.get("title")) or entry.title,
             body=_clean(u.get("body"), MAX_BODY) or entry.body,
             sources=sorted(set(entry.sources) | set(_sources(u.get("sources")))),
         )
@@ -262,7 +267,7 @@ def apply(
         if not isinstance(a, dict):
             continue
         section = _clean(a.get("section"), 40).lower()
-        title, body = _clean(a.get("title"), MAX_TITLE), _clean(a.get("body"), MAX_BODY)
+        title, body = _title(a.get("title")), _clean(a.get("body"), MAX_BODY)
         if section not in allowed or not title or not body:
             log.append(f"  skipped an addition to {section or '?'}: not allowed here or empty")
             continue

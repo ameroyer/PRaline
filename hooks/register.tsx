@@ -216,8 +216,11 @@ async function draftIndependently($: Engine, pr: number): Promise<void> {
   await loadPrs($)
 }
 
+// This text is submitted as the user's own message to a session with full
+// tools, so it holds only facts PRaline controls. A PR title is written by
+// whoever opened the PR and would arrive here as an instruction from the user.
 function sessionPrompt(data: PrsData, prs: PrRow[], chosen: Record<string, string>): string {
-  const list = prs.map(pr => `#${pr.number} ("${pr.title}", model ${modelOf(chosen, pr.number)})`)
+  const list = prs.map(pr => `#${pr.number} (model ${modelOf(chosen, pr.number)})`)
   const where = data.checkout
     ? `Use ${data.checkout} as repo_dir.`
     : 'I have no local checkout of it open: ask me for the path of a local clone first.'

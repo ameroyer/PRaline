@@ -367,7 +367,9 @@ def _verify(review: dict, diff: str, model: str, name: str) -> dict:
             session_name=f"{name} verify",
         )
         verdict = claude_client.extract_json(raw, "verification")
-        keep = {n for n in verdict.get("keep", []) if isinstance(n, int)}
+        if not isinstance(verdict.get("keep"), list):
+            raise ValueError("no `keep` list in the reply")
+        keep = {int(n) for n in verdict["keep"] if str(n).strip().isdigit()}
     except Exception as e:
         print(_c(f"  · verification failed ({e}); keeping every finding.", YELLOW))
         return review
@@ -621,10 +623,12 @@ def run_approval_loop(review: dict, comment_lookup: dict | None = None) -> list[
     return accepted
 
 
-def post_accepted_comments(repo: str, pr: PRInfo, accepted: list[dict]) -> None:
+def post_accepted_comments(repo: str, pr: PRInfo, accepted: list[dict]) -> list[dict]:
+    """Post each item, carrying on past a failure. Returns the items that failed."""
+    failed: list[dict] = []
     if not accepted:
         print("Nothing to post.")
-        return
+        return failed
 
     print(f"\nPosting {len(accepted)} comment(s) to PR #{pr.number}...")
     for c in accepted:
@@ -656,3 +660,5 @@ def post_accepted_comments(repo: str, pr: PRInfo, accepted: list[dict]) -> None:
                 print("  ✓ general comment")
         except Exception as e:
             print(f"  ✗ failed: {e}")
+            failed.append(c)
+    return failed
