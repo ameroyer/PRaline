@@ -1,0 +1,30 @@
+{
+  "name": "praline",
+  "version": "0.2.0",
+  "description": "PRaline inside Claude Code: an open-PR panel, a knowledge-base panel, review skills, and the PRaline MCP server.",
+  "author": {
+    "name": "ameroyer"
+  },
+  "icon": "./praline_logo.png",
+  "types": "./types/index.d.ts",
+  "network": {
+    "hosts": [
+      "api.github.com",
+      "github.com"
+    ]
+  },
+  "mcpServers": {
+    "praline": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "--project",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "--extra",
+        "mcp",
+        "praline-mcp"
+      ]
+    }
+  }
+}

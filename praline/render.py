@@ -8,7 +8,6 @@ written, so it can be exercised on its own.
 
 import html
 import json
-import re
 from pathlib import Path
 from string import Template
 
@@ -42,14 +41,8 @@ class _NoRawHtml(Extension):
         md.inlinePatterns.deregister("html")
 
 
-def _knowledge_body(repo_knowledge: str, pr_history: str) -> str:
-    """The two documents stitched into one, with PR history demoted a level."""
-    pr_history_nested = re.sub(r"(?m)^## ", "### ", pr_history)
-    return f"{repo_knowledge}\n\n---\n\n## PR history and lessons\n\n{pr_history_nested}"
-
-
-def knowledge_md(repo: str, repo_knowledge: str, pr_history: str) -> str:
-    return f"# {repo} knowledge base\n\n{_knowledge_body(repo_knowledge, pr_history)}"
+def knowledge_md(repo: str, body: str) -> str:
+    return f"# {repo} knowledge base\n\n{body}"
 
 
 _KIND_LEGEND = {
@@ -142,8 +135,7 @@ def _glance_html(graph: dict, stats: list[dict]) -> str:
 
 def knowledge_html(
     repo: str,
-    repo_knowledge: str,
-    pr_history: str,
+    body_md: str,
     graph: dict | None = None,
     stats: list[dict] | None = None,
 ) -> str:
@@ -151,7 +143,7 @@ def knowledge_html(
         extensions=["fenced_code", "tables", "toc", _NoRawHtml()],
         extension_configs={"toc": {"anchorlink": False, "permalink": False}},
     )
-    body = md.convert(_knowledge_body(repo_knowledge, pr_history))
+    body = md.convert(body_md)
     graph = graph or {"nodes": [], "edges": []}
     glance = _glance_html(graph, stats or [])
     # The graph rides in a <script type="application/json"> block, so the only

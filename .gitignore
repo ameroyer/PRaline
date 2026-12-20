@@ -11,3 +11,8 @@ slack.json
 *.token
 .env
 .env.*
+
+# Editor typings Claude Code generates when it loads the plugin; tied to the
+# local Claude Code build, so never committed.
+.claude-plugin/types/
+tsconfig.json

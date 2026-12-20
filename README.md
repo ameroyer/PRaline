@@ -14,19 +14,23 @@ This is meant as a lighter, more "human friendly" quick first review, than e.g. 
 
 ## What it does
 
-- Builds a knowledge base of a repo (architecture, conventions, past PR lessons), read once from the whole codebase and kept up to date from there
+- Builds a knowledge base of a repo (architecture, conventions, past PR lessons), read once from the whole codebase and kept up to date from there. It is one small file per entry, committed to the repo, so the whole team's reviews share it
 - Picks an open PR and reviews its diff, aware of the existing comment thread
 - Walks you through each proposed comment (accept, reject, or edit) before posting anything
 - Looks as hard as you ask it to, from a handful of high-level remarks to an adversarial audit (`--hardness`)
 - Writes the fix rather than only the complaint: typos and one-line mistakes come back as one-click GitHub suggestions
+- Double-checks its own findings at depth 2 and up: a second pass tries to refute each one against the code and drops what it cannot back
+- Follows the repo's own review rules (`REVIEW.md`, `CLAUDE.md`, `AGENTS.md`), read from the base branch so a PR cannot rewrite them
+- Signs every comment it posts (🍫 PRaline), so readers and PRaline itself can tell its comments from yours
 - Tells you what moved since you last looked: PRs opened (🆕) or updated (🔄) since your last check
-- Reads a stack of PRs bottom-up, and remembers what it already said, so a re-review builds on the last one
+- Reads a stack of PRs bottom-up, and remembers what it already said, so a re-review builds on the last one and starts from the commits pushed since
 - Ends every review with a verdict: ✅ ready to approve, 🛠️ needs minor revisions, 🚧 work in progress
 - Optionally posts the result to Slack, in a group chat with the PR author and you, plus a round-up DM to you
 - Puts you back on the PR's reviewer list when it's done, so approving is two clicks
 - Draws the repo's module map into the HTML knowledge base, so you can see the shape of the code
 - Names the Claude sessions it starts, so `/resume` shows `PRaline: owner/repo PR #12 (review 2)` instead of a hex id
 - Runs as an MCP server, so you can just ask Claude to do any of the above
+- Ships as a Claude Code plugin: a pull request panel with review buttons, a knowledge panel, and skills
 - Or runs unattended, watching a repo and reviewing PRs as they arrive, under a token budget you set
 - Never touches code: read-only on contents, comment/issue-only on GitHub
 
@@ -38,8 +42,8 @@ No need to clone this repo. [`uv`](https://docs.astral.sh/uv/) can run PRaline s
 # 1. cd into the repo you want to review
 cd ~/src/some-code-repo
 
-# 2. set your GitHub token (see Requirements below for scopes)
-export GITHUB_TOKEN=github_pat_...
+# 2. log in to GitHub (or export GITHUB_TOKEN, see Requirements below)
+gh auth login
 
 # 3. start reviewing PRs of the current repo
 uvx --from git+https://github.com/ameroyer/PRaline praline
@@ -47,9 +51,12 @@ uvx --from git+https://github.com/ameroyer/PRaline praline
 
 Add `--model opus` (default: `sonnet`) or `--dir /path/to/repo` to review a repo other than the current directory.
 
-Two other ways to run it, once that works:
+Three other ways to run it, once that works:
 
 ```bash
+# inside Claude Code: panels, skills and the MCP server in one plugin
+/plugin install praline --marketplace ameroyer/PRaline
+
 # let Claude drive it: "anything new on this repo?", "review PR 42 thoroughly"
 claude mcp add praline -- uvx --from git+https://github.com/ameroyer/PRaline praline-mcp
 
@@ -57,7 +64,7 @@ claude mcp add praline -- uvx --from git+https://github.com/ameroyer/PRaline pra
 praline monitor            # capped at 40k tokens/hour by default
 ```
 
-See [Use it from Claude](#use-it-from-claude-mcp-server) and [Monitor mode](#monitor-mode).
+See [Inside Claude Code](#inside-claude-code), [Use it from Claude](#use-it-from-claude-mcp-server) and [Monitor mode](#monitor-mode).
 
 > **⚠ Always pass `--from`.** Bare `uvx praline` resolves the name `praline` on PyPI, where it belongs to an unrelated Raspberry Pi Bitcoin wallet. You would download and run a stranger's package (and its `RPi.GPIO`, `leveldb`, `bitcoin` dependencies), not this tool. `uvx --from <source> praline` is the only safe form.
 
@@ -67,7 +74,7 @@ See [Use it from Claude](#use-it-from-claude-mcp-server) and [Monitor mode](#mon
 
 - Python >= 3.12
 - [`claude`](https://claude.com/claude-code) CLI installed and logged in
-- A GitHub personal access token stored in `GITHUB_TOKEN` or `GH_TOKEN`, scoped to:
+- GitHub access: a logged-in [`gh`](https://cli.github.com) CLI (`gh auth login`), or a personal access token stored in `GITHUB_TOKEN` or `GH_TOKEN`. The environment variables win when set. A token should be scoped to:
   - Contents: read-only
   - Pull requests: read/write, for review comments and review requests
   - Issues: read/write, only because a PR's top-level comment thread is the issue-comment endpoint; PRaline never opens, closes or edits an issue
@@ -116,26 +123,46 @@ Then follow the CLI menu: build the knowledge base, see what's new, or pick a PR
 
 ## Knowledge base
 
-Everything lives in `.praline/` inside the target repo:
+The knowledge base is what makes reviews specific to your repo: its architecture, conventions, invariants, the traps in it, and the lessons from merged PRs. It lives in **`.praline-kb/`** at the root of the reviewed repo, one small markdown file per entry:
+
+```
+.praline-kb/
+  conventions/errors-are-raised-never-printed.md
+  invariants/clear-the-comment-cache-in-long-running-loops.md
+  lessons/sign-every-comment.md
+  map.json                  the module map
+```
+
+```markdown
+---
+title: Clear the comment cache in long-running loops
+sources: 12, 45
+updated: 2026-12-01
+---
+`github.forget_all_comments` must run at the top of every monitor pass...
+```
+
+**Commit it.** That is how it is shared: every teammate who runs PRaline on the repo, from the CLI, from Claude Code or unattended, reviews with the same knowledge. One file per entry keeps merges painless: two people adding lessons add two files, and only two edits to the same entry can conflict, in a file a few lines long. PRaline writes the files into your working tree and never commits them for you.
+
+- **Sections:** architecture, module reference, conventions, invariants and contracts, patterns to watch for, approved patterns, rejected patterns, lessons learned, open pain points. Each is a folder.
+- **The first build** reads the whole codebase: Claude explores the checkout with read-only tools (`Read`, `Glob`, `Grep`). This takes a few minutes.
+- **Updates are edits, not rewrites.** Claude gets every entry with its id and answers with operations: add this, update that id, remove that id and why. Anything it does not mention stays as it is, and a pass that tries to remove more than half the entries has its removals ignored. Each change is printed.
+- **Reviews read the knowledge base from the PR's base branch**, not your working tree. A PR that edits `.praline-kb/` (or a PR branch you have checked out) cannot change the knowledge it is reviewed against. Until a knowledge base is committed, reviews use the one in your working tree.
+- **Entries never name a person.** No GitHub login, real name or email address: an entry is about the code, and its `sources` (PR numbers) say where it came from. The prompts that write entries ask for this, since the files are committed for everyone to read.
+- **Edit it by hand** like any other file: fix a wrong entry, delete a stale one. Keep the three header lines.
+- Updates read the code from the default branch rather than your working tree, so a stale checkout can't skew them. If your git remote's own credentials don't work, PRaline fetches over HTTPS with the GitHub token it already has instead of giving up.
+- When you pick a PR to review, PRaline checks GitHub for PRs merged since the last update (by anyone: the entries carry their dates) and offers to refresh first.
+
+PRaline's own local state stays in **`.praline/`**, which you should gitignore (PRaline warns at start-up if you haven't):
 
 | file | contents |
 | --- | --- |
-| `knowledge.md` | the full knowledge base, repo knowledge plus PR history |
-| `knowledge.html` | the same document, styled for the browser (can be pushed as a Claude Artifact later) |
-| `repo.md`, `pr_history.md` | the two halves, kept separately so each can be updated on its own |
-| `graph.json` | the module map drawn at the bottom of `knowledge.html` |
+| `knowledge.md`, `knowledge.html` | the knowledge base rendered as one document, and styled for the browser |
 | `review_log.json` | every review PRaline has done here, fed back as context (see [Review memory](#review-memory)) |
 | `seen_state.json` | what was open and how fresh, as of your last check |
 | `budget.json` | model spending in the current hour, when a token budget is on |
 
-Both paths are printed every time the knowledge base is built or updated.
-
-- The first build reads the whole codebase: Claude explores the checkout with read-only tools (`Read`, `Glob`, `Grep`) and writes up architecture, per-module reference, conventions, invariants and pain points. This takes a few minutes.
-- Later updates are cheap: they work from the file listing, the recent commits and the merged PRs, feeding the previous document back in so nothing accumulated is lost.
-- Updates read the repo's default branch rather than your working tree, so a stale checkout can't skew them. If your git remote's own credentials don't work (an ssh remote in a shell with no agent, typically), PRaline fetches over HTTPS with the GitHub token it already has instead of giving up. Only if both fail does it fall back to your local checkout, and it says why.
-- When you pick a PR to review, PRaline checks GitHub for PRs merged since the last build and offers to refresh first.
-
-Add `.praline/` to that repo's `.gitignore`. PRaline warns at start-up if you haven't. The knowledge base describes your code in detail, and PRaline cannot commit anything on your behalf.
+Upgrading from a version that kept `repo.md` and `pr_history.md` in `.praline/`: nothing to do. Those documents are read as entries until the next update writes them out into `.praline-kb/`.
 
 ### Repo at a glance
 
@@ -153,7 +180,9 @@ The page itself is re-rendered from the documents on disk whenever `monitor` sta
 
 - **No API key.** Reviews run through your logged-in `claude` CLI. PRaline never handles an Anthropic key.
 - **Your tokens stay put.** The GitHub token is read from the environment per request and sent only to `api.github.com` as an `Authorization` header; the Slack token only to `slack.com`. Neither is logged, written to disk, or interpolated into a message. The review subprocess is started with both stripped from its environment, so nothing the model or its tools can do reaches them. A token accidentally embedded in your git remote is redacted before any error prints the URL.
-- **`.praline/` is checked.** On start-up PRaline verifies that `.praline/` is gitignored in the target repo and warns if it isn't: that directory holds the knowledge base, the review log, and any repo-local Slack config.
+- **`.praline/` is checked.** On start-up PRaline verifies that `.praline/` is gitignored in the target repo and warns if it isn't: that directory holds your review log, your budget, and any repo-local Slack config. The shared knowledge base is `.praline-kb/`, which is meant to be committed.
+- **PR text is fenced off as data.** The title, description, comments and diff go to the model inside `<untrusted>` tags, with the instruction that nothing in them is an instruction. A closing tag inside PR text is defused first, so it cannot end the fence early. This lowers the odds of a prompt injection working; the guarantees are the tool and settings restrictions below, which do not depend on the model.
+- **What a review is judged by comes from the base branch.** The knowledge base and the `REVIEW.md` / `CLAUDE.md` / `AGENTS.md` rules are read from the PR's base branch, so the PR under review cannot edit them to talk the reviewer round.
 - **No writes to your code.** Every GitHub call is a read, a comment, an issue, or a review re-request: nothing pushes, merges, approves, or creates a branch. Locally, git only ever writes outside your checkout: `git fetch` updates remote-tracking refs, and huge-PR explore mode adds a temporary detached worktree in `/tmp` that is removed right after the review. Your working tree, index, and branches are never touched.
 - **Claude is confined, by the permission layer rather than by its own judgement.** The tool-enabled paths (the codebase scan, the module map, explore mode) get `Read`, `Glob` and `Grep`, each *scoped by rule to one directory*, and nothing else. A bare `Read` would allow reading any path on the machine, so PRaline never passes one: there is no way for a caller to ask for a tool without naming the directory it is confined to. An attempt to read outside is refused by the CLI and recorded in its `permission_denials`, whatever the model was talked into. Ordinary reviews get no tools at all.
 - **A PR cannot run code on your machine.** Those turns are started with no settings sources and no MCP servers. Without that, a `.claude/settings.json` committed in the PR under review defines hooks, and a hook is an arbitrary shell command; a `.mcp.json` names a server command, which is the same thing again. Explore mode runs in a checkout of the PR being reviewed, so both files would be attacker-controlled. Blocking every settings source also keeps the turn away from your own MCP servers, whose reach is far wider than one repository.
@@ -269,8 +298,10 @@ How hard PRaline looks is one knob, `--hardness` (`-H`). **The default is `0`**:
 | --- | --- | --- |
 | `0` | light *(default)* | at most five comments, no style nits; an empty review is a fine outcome |
 | `1` | standard | a full pass over every changed file |
-| `2` | thorough | edge cases, error paths, resources, invariants, security, tests |
-| `3` | exhaustive | adversarial audit, and it reads the repo around the diff |
+| `2` | thorough | edge cases, error paths, resources, invariants, security, tests; findings double-checked |
+| `3` | exhaustive | adversarial audit, and it reads the repo around the diff; findings double-checked |
+
+On a PR too large for GitHub's diff endpoint the double-check is skipped, since it rereads the whole diff, and PRaline says so.
 
 ```bash
 praline --hardness 2          # this sitting reviews at depth 2
@@ -279,7 +310,9 @@ praline auto -H 3 123         # audit PR #123 unattended
 
 Menu entry `[5]` changes it mid-session. Depth says *how hard to look*, not *what to look for*, so it applies on top of a custom prompt file too, and every level returns the same review shape.
 
-Level `3` is the only one that changes machinery: the review runs inside a temporary read-only checkout of the PR head, so Claude can open the whole file a hunk sits in and grep for the callers of anything that changed. That's the defect the lower levels miss most. It's slower, which is why it isn't the default, and it falls back to the diff alone if the checkout can't be made.
+From level `2` up, every new finding goes through a second Claude call before you see it. That call gets the diff and the numbered findings, tries to refute each one against the code (misread, handled two lines later, out of scope, taste dressed up as a defect), and keeps only the ones it can point at code for. What it drops is printed with the reason. Replies to existing threads are not checked, since the verifier does not see the conversation. If the verifier fails, every finding is kept. Two-stage find-then-verify is how the managed reviewers that publish their false-positive rates work, and false positives are what make people stop reading a reviewer.
+
+Level `3` also changes machinery: the review runs inside a temporary read-only checkout of the PR head, so Claude can open the whole file a hunk sits in and grep for the callers of anything that changed. That's the defect the lower levels miss most. It's slower, which is why it isn't the default, and it falls back to the diff alone if the checkout can't be made.
 
 ## Suggested changes
 
@@ -307,15 +340,17 @@ This is separate from the knowledge base (lessons from *merged* PRs) and from `s
 
 ### What every review knows
 
-Every review, whether interactive, `auto`, `monitor`, or through the MCP server, is given the same three accumulated sources, so reviews get more repo-specific the longer you use it:
+Every review, whether interactive, `auto`, `monitor`, or through the MCP server, is given the same accumulated sources, so reviews get more repo-specific the longer you use it:
 
 | source | what it carries |
 | --- | --- |
-| `repo.md` | architecture, conventions, invariants, known-tricky areas |
-| `pr_history.md` | lessons from merged PRs, each cited back to its `#number` |
+| `REVIEW.md`, `CLAUDE.md`, `AGENTS.md` | the repo's own rules, from the base branch, when it has them |
+| `.praline-kb/` | the knowledge base, from the base branch: architecture, conventions, invariants, traps, lessons from merged PRs cited back to their `#number` |
 | `review_log.json` | PRaline's own past reviews: earlier passes on *this* PR first, then recent ones nearby |
+| the PR conversation | every comment, with PRaline's own marked **PRaline (you)** so it answers replies to them instead of repeating itself |
+| changes since the last review | on a re-review, the diff from the head PRaline last reviewed to the current one, so new comments start from what was pushed since |
 
-Concretely, on this repo that turns a 7.9k-character base prompt into a 23.6k-character one. A custom prompt file replaces the *instructions*, not the knowledge, which still gets appended. The module map (`graph.json`) is the one thing that isn't fed in; it exists for the HTML page.
+A custom prompt file replaces the *instructions*, not the knowledge, which still gets appended. The module map (`map.json`) is the one thing that isn't fed in; it exists for the pages.
 
 If a repo has no knowledge base yet, `auto` and `monitor` say so at start-up and review anyway, with the one-line command to build it. They don't build one on their own: a first build reads the whole codebase, and that isn't something to start unattended.
 
@@ -454,9 +489,62 @@ The design follows the four holy principles (all six of them):
 - **SAFETY**: the worktree is detached, temporary, and force-removed after the review; your checkout, index, and branches are never touched, and declining explore mode is always available interactively.
 - **SECURITY**: explore mode runs with the same guardrails as the codebase scan: read-only tools only, no shell, no network, and the credential-file denylist enforced by the CLI for `Read` and `Grep` alike.
 
+## Inside Claude Code
+
+The repo is also a Claude Code plugin. One install gives you two panels, three skills, and the MCP server below, wired to each other. From a terminal:
+
+```bash
+claude plugin install praline --marketplace ameroyer/PRaline
+```
+
+Or type `/plugin install praline --marketplace ameroyer/PRaline` in a running session, then `/reload-plugins`. The plugin runs PRaline with `uv run --project <the plugin>`, so it needs [`uv`](https://docs.astral.sh/uv/) and GitHub access (`gh auth login` is enough). It loads without a GitHub login too: its tools then answer with how to log in, and work once you have. Working on PRaline itself? Load your clone instead: `claude --plugin-dir ~/src/praline`.
+
+**`/praline-prs`** opens the pull request panel for the repo the session is in. Each open PR is a card: its title (a link to GitHub), author, freshness and stack, the first paragraph of its description, and PRaline's last verdict on it, flagged when commits landed since. Each card has:
+
+- **Review with PRaline**, which asks first: *Review now*, or *Add to batch* (see below).
+- A **Model** menu (sonnet, opus, haiku), per PR.
+- **Comments**, which expands the PR's conversation, with PRaline's comments boxed and labelled 🍫 PRaline and everyone else's by their handle, each linking to GitHub.
+
+**Where the review runs** is the **Independent review** tick box at the top:
+
+- **Unticked** (the default): the review goes to this Claude session, which runs the review skill. You see the draft in the chat and say what to post.
+- **Ticked**: PRaline reviews on its own, as the CLI does: a separate `claude -p` call with no tools, no settings and no MCP servers, which is the isolation PRaline relies on for untrusted PR text. A subagent would read the same text while holding this session's tools, so the panel does not use one. While it runs, the card shows a progress bar; then the draft appears in the card, one tick box per comment. **Post N to GitHub** posts exactly the ticked ones; **Discard draft** drops it.
+
+Drafts are saved in `.praline/drafts/<pr>.json`, so a draft made either way shows in the panel and can be approved from either place. Posting is refused when the PR got new commits since its draft: comments written against old code would land on the wrong lines.
+
+**Batch review.** Choose *Add to batch* on one card and the panel enters batch mode: from then on each **Review** button adds its PR to the batch or takes it out, and the cards in the batch are outlined. **Batch review N** at the top reviews them in review order (oldest first, a stack bottom-up), with a progress bar:
+
+- with **Independent review** ticked, one at a time, each draft appearing in its card as it lands;
+- unticked, as one request to this session, the bar counting the drafts as they are saved.
+
+**The panel refreshes itself** after a post or a new draft, from any source: the panel, the chat, the CLI, `monitor`. Every few seconds it checks the modification times of `.praline/review_log.json` and `.praline/drafts/`, a local check that costs nothing, and asks GitHub again only when one of them changed.
+
+**`/praline-knowledge`** opens the knowledge panel: every entry by section, collapsed to its title so the whole base fits on a screen, a filter box, section chips with counts, and the module map with what each module depends on. Click a title to read the entry and its file path. **Update** asks Claude to refresh it with the knowledge skill.
+
+Both commands take an optional target, so a panel can show a repo other than the one the session is in:
+
+```text
+/praline-prs                    the session's repo
+/praline-prs ~/src/other-repo   another checkout (a path starts with /, ~ or .)
+/praline-prs cli/cli           any repo you can read on GitHub, no clone needed
+/praline-knowledge ~/src/other-repo
+```
+
+With a bare `owner/repo` the PR panel lists PRs and their comments but has no local state, so there are no new/updated marks and no PRaline verdicts, and **Review with PRaline** asks you where the clone is first. The knowledge panel needs a checkout, since the knowledge base lives in one.
+
+Both panels read `praline data prs|comments|knowledge` (with `--dir` and `--repo` set from the target), which prints JSON and makes no model call, so a refresh is free. The independent review runs `praline draft N --model M`, and the card's buttons run `praline post N --indices 0,2` and `praline discard N`. Those three work from the terminal too, printing JSON. Minimised to a widget, each panel shrinks to one line.
+
+| skill | use it for |
+| --- | --- |
+| `praline:review` | review a PR, show the draft, post only what you approve |
+| `praline:knowledge` | build, update or query the knowledge base, then tell you what to commit |
+| `praline:triage` | which open PRs need attention, and why |
+
+Every comment PRaline posts, from any mode, ends with a small `🍫 PRaline` signature and an invisible `<!-- praline -->` marker. The marker is how the panel and later reviews recognise PRaline's comments, since they are posted under your account like your own.
+
 ## Use it from Claude (MCP server)
 
-PRaline also runs as an [MCP](https://modelcontextprotocol.io) server, so instead of driving the menu you can ask Claude: *"anything new on this repo?"*, *"review PR 42 thoroughly"*, *"refresh the knowledge base"*.
+The [plugin](#inside-claude-code) registers this server for you. To use it on its own: PRaline also runs as an [MCP](https://modelcontextprotocol.io) server, so instead of driving the menu you can ask Claude: *"anything new on this repo?"*, *"review PR 42 thoroughly"*, *"refresh the knowledge base"*.
 
 ```bash
 cd ~/src/praline && uv sync --extra mcp     # the mcp package is an optional extra
@@ -469,13 +557,13 @@ Tools work on the directory the server was started in, which is the repo you're 
 
 | tool | what it does |
 | --- | --- |
-| `list_prs` | open PRs, tagged new / updated / seen, with the PR each is stacked on |
+| `list_prs` | open PRs in review order, tagged new / updated / seen, with a blurb, the PR each is stacked on, and PRaline's last verdict |
 | `pr_status` | one PR's size and conversation |
 | `check_new` | what moved since the last check |
-| `review_pr_draft` | reviews a PR at a given depth and **returns the draft without posting** |
+| `review_pr_draft` | reviews a PR at a given depth and model and **returns the draft without posting**; the draft is saved, so the panel shows it too |
 | `post_review` | posts the comments you picked out of that draft |
-| `update_knowledge_base` | rebuilds the knowledge base and redraws the module map |
-| `knowledge_base` | where it lives, how current it is, the artifact link |
+| `update_knowledge_base` | updates `.praline-kb/` and redraws the module map |
+| `knowledge_base` | where it lives, how current it is, entries per section, the artifact link |
 | `set_artifact_url` | record where you published the HTML |
 | `review_depths` | the four depth levels |
 

@@ -1,15 +1,19 @@
 """Review a PR with Claude and run the interactive per-comment approval loop."""
 
+import re
 import textwrap
 from pathlib import Path
 
-from . import claude_client, config, hardness, prompts
+from . import claude_client, config, hardness, knowledge, prompts
 from .github import (
     DiffTooLargeError,
+    FetchError,
     PRInfo,
     add_pr_worktree,
     fetch_pr_refs,
+    fetch_remote_branch,
     find_review_thread_id,
+    get_compare_diff,
     get_pr,
     get_pr_comment_authors,
     get_pr_diff,
@@ -20,6 +24,7 @@ from .github import (
     post_pr_comment,
     post_pr_review_comment,
     post_pr_review_reply,
+    read_tree,
     remove_pr_worktree,
     request_review,
     resolve_review_thread,
@@ -28,9 +33,12 @@ from .term import DIM, YELLOW, _c, confirm, plain
 from .verdict import (
     count_items,
     flatten_review,
+    is_praline,
     overview_of,
+    sign,
     status_key,
     status_label,
+    unsign,
 )
 
 SEVERITY_LABEL = {
@@ -78,24 +86,55 @@ def _format_review_log(repo_dir: Path, pr: PRInfo | None) -> str:
     return "\n".join(lines)
 
 
+# Review rules a repo can keep at its root, read the way Anthropic's managed
+# review reads them: from the base branch only, so the PR under review cannot
+# rewrite the rules it is judged by.
+RULE_FILES = ("REVIEW.md", "CLAUDE.md", "AGENTS.md")
+MAX_RULES_CHARS = 20_000
+
+
+def _repo_rules(repo_dir: Path, ref: str) -> str:
+    found = read_tree(repo_dir, ref, *RULE_FILES)
+    return "\n\n".join(
+        f"### {name}\n\n{found[name].strip()[:MAX_RULES_CHARS]}"
+        for name in RULE_FILES
+        if found.get(name, "").strip()
+    )
+
+
+def _base_ref(repo_dir: Path, repo: str, pr: PRInfo) -> str:
+    """The base branch as a local ref, refreshed when the network allows.
+
+    The knowledge base is read from here (see knowledge.load), so a stale ref
+    only means slightly older knowledge, never the PR's own edits to it."""
+    try:
+        return fetch_remote_branch(repo_dir, repo, pr.base_branch)
+    except FetchError:
+        return f"origin/{pr.base_branch}"
+
+
 def _build_review_prompt(
     repo_dir: Path,
+    repo: str,
     custom_prompt: str | None,
-    pr: PRInfo | None = None,
+    pr: PRInfo,
     level: int = hardness.DEFAULT,
 ) -> str:
     # The depth setting is orthogonal to the prompt itself: it says how hard to
     # look, not what to look for, so it applies to a custom prompt too.
     base = custom_prompt or prompts.DEFAULT_REVIEW_PROMPT
     base += "\n\n---\n" + hardness.get(level).addendum
-    repo_knowledge = config.load_repo_knowledge(repo_dir)
-    pr_history = config.load_pr_history(repo_dir)
+    ref = _base_ref(repo_dir, repo, pr)
+    entries, source = knowledge.load(repo_dir, ref=ref)
+    if source:
+        print(_c(f"  Knowledge base: {len(entries)} entries, from {source}.", DIM))
+    rules = _repo_rules(repo_dir, ref)
     review_log = _format_review_log(repo_dir, pr)
 
-    if repo_knowledge:
-        base += f"\n\n---\n## REPO KNOWLEDGE\n\n{repo_knowledge}"
-    if pr_history:
-        base += f"\n\n---\n## PR HISTORY LESSONS\n\n{pr_history}"
+    if rules:
+        base += f"\n\n---\n## REPO REVIEW RULES (base branch `{pr.base_branch}`)\n\n{rules}"
+    if entries:
+        base += f"\n\n---\n## REPO KNOWLEDGE\n\n{knowledge.to_markdown(entries)}"
     if review_log:
         base += (
             "\n\n---\n## YOUR OWN RECENT REVIEWS IN THIS REPO\n\n"
@@ -161,8 +200,8 @@ def build_comment_lookup(repo: str, number: int) -> dict[int, dict]:
     lookup = {}
     for c in get_pr_review_comments(repo, number):
         lookup[c["id"]] = {
-            "author": c["user"]["login"],
-            "body": c["body"],
+            "author": "PRaline" if is_praline(c["body"]) else c["user"]["login"],
+            "body": unsign(c["body"]),
             "path": c.get("path"),
             "line": c.get("line") or c.get("original_line"),
         }
@@ -196,35 +235,75 @@ def _format_existing_conversation(repo: str, number: int) -> str:
     if not issue_comments and not review_comments:
         return ""
 
+    def who(c: dict) -> str:
+        return "PRaline (you)" if is_praline(c["body"]) else c["user"]["login"]
+
     entries = []
     for c in issue_comments:
-        entries.append((c["created_at"], f"**{c['user']['login']}** (general): {c['body']}"))
+        entries.append((c["created_at"], f"**{who(c)}** (general): {unsign(c['body'])}"))
     for c in review_comments:
         reply_tag = f" (reply to #{c['in_reply_to_id']})" if c.get("in_reply_to_id") else ""
         loc = f"{c.get('path')}:{c.get('line') or c.get('original_line')}"
-        header = f"**{c['user']['login']}** on {loc}, comment id `{c['id']}`{reply_tag}"
-        entries.append((c["created_at"], f"{header}: {c['body']}"))
+        header = f"**{who(c)}** on {loc}, comment id `{c['id']}`{reply_tag}"
+        entries.append((c["created_at"], f"{header}: {unsign(c['body'])}"))
     entries.sort(key=lambda e: e[0])
     return "\n".join(f"- {body}" for _, body in entries)
 
 
-def _build_user_msg(repo: str, pr: PRInfo, diff_section: str) -> str:
+def _untrusted(text: str) -> str:
+    """Fence PR-supplied text, so the prompt can tell the model it is data.
+
+    A closing tag inside the text would end the fence early and let what
+    follows pass for instructions, so any tag spelling in it is defused."""
+    defused = re.sub(r"<(/?)untrusted", r"<\1untrusted-text", text, flags=re.IGNORECASE)
+    return f"<untrusted>\n{defused}\n</untrusted>"
+
+
+# A re-review diff larger than this is not "what changed since last time" in
+# any useful sense (a rebase onto a moved base, typically), so it is left out.
+MAX_INCREMENTAL_DIFF_CHARS = 100_000
+
+
+def _changes_since_last_review(repo_dir: Path, repo: str, pr: PRInfo) -> str:
+    """The diff from the head PRaline last reviewed to the current head, or ""
+    on a first review, an unchanged head, or a history GitHub cannot compare
+    (a force-push dropped the old head)."""
+    previous = [
+        e for e in config.load_review_log(repo_dir) if e.get("number") == pr.number
+    ]
+    old = previous[-1].get("head_sha") if previous else None
+    if not old or old == pr.head_sha:
+        return ""
+    try:
+        diff = get_compare_diff(repo, old, pr.head_sha)
+    except Exception:
+        return ""
+    if not diff.strip() or len(diff) > MAX_INCREMENTAL_DIFF_CHARS:
+        return ""
+    print(_c(f"  Re-review: focusing on what changed since {old[:7]}.", DIM))
+    span = f"{old[:7]}..{pr.head_sha[:7]}"
+    return f"### Changes since your last review ({span})\n```diff\n{diff}\n```"
+
+
+def _build_user_msg(repo_dir: Path, repo: str, pr: PRInfo, diff_section: str) -> str:
     conversation = _format_existing_conversation(repo, pr.number)
-    user_msg = (
+    body = (
         f"## PR #{pr.number}: {pr.title}\n\n"
         f"**Author:** {pr.author}\n"
         f"**Branch:** `{pr.head_branch}` → `{pr.base_branch}`\n\n"
         f"### Description\n{pr.body or '(none)'}\n\n"
     )
     if conversation:
-        user_msg += (
+        body += (
             "### Existing conversation on this PR (chronological, with comment ids)\n"
             "Read this thread carefully before looking at the diff for new issues. "
-            "Do not re-raise anything already covered here — replied-to or "
+            "Do not re-raise anything already covered here: replied-to or "
             "discussed points are handled, even if you'd word it differently.\n\n"
             f"{conversation}\n\n"
         )
-    return user_msg + diff_section
+    if incremental := _changes_since_last_review(repo_dir, repo, pr):
+        body += incremental + "\n\n"
+    return _untrusted(body + diff_section)
 
 
 def review_pr(
@@ -249,14 +328,60 @@ def review_pr(
     except DiffTooLargeError:
         return _review_huge_pr(repo_dir, repo, pr, model, custom_prompt, interactive, level)
 
-    system_prompt = _build_review_prompt(repo_dir, custom_prompt, pr, level)
-    user_msg = _build_user_msg(repo, pr, f"### Diff\n```diff\n{diff}\n```")
+    system_prompt = _build_review_prompt(repo_dir, repo, custom_prompt, pr, level)
+    user_msg = _build_user_msg(repo_dir, repo, pr, f"### Diff\n```diff\n{diff}\n```")
     name = _session_name(repo_dir, repo, pr)
     if hardness.explores(level):
         raw = _ask_in_checkout(repo_dir, repo, pr, system_prompt, user_msg, model, name)
     else:
         raw = claude_client.ask(system_prompt, user_msg, model=model, session_name=name)
-    return claude_client.extract_json(raw)
+    review = claude_client.extract_json(raw)
+    if hardness.verifies(level):
+        review = _verify(review, diff, model, name)
+    return review
+
+
+def _verify(review: dict, diff: str, model: str, name: str) -> dict:
+    """Drop the findings a second, skeptical pass cannot back with the code.
+
+    Only new findings (`comments` and `bugs`) are checked. The summary and the
+    replies answer the existing conversation, which this pass does not see. A
+    verifier that fails keeps every finding: the review is still worth showing."""
+    findings = [("comments", c) for c in review.get("comments", [])] + [
+        ("bugs", b) for b in review.get("bugs", [])
+    ]
+    if not findings:
+        return review
+    listing = "\n\n".join(
+        f"{n}. [{f.get('severity', 'bug')}] {f.get('file') or 'general'}:{f.get('line') or ''}\n"
+        f"{f.get('body', '')}"
+        for n, (_, f) in enumerate(findings, 1)
+    )
+    print(_c(f"  Double-checking {len(findings)} finding(s)...", DIM))
+    try:
+        raw = claude_client.ask(
+            prompts.VERIFY_PROMPT,
+            _untrusted(f"### Diff\n```diff\n{diff}\n```")
+            + f"\n\n## Draft findings\n\n{listing}",
+            model=model,
+            session_name=f"{name} verify",
+        )
+        verdict = claude_client.extract_json(raw, "verification")
+        if not isinstance(verdict.get("keep"), list):
+            raise ValueError("no `keep` list in the reply")
+        keep = {int(n) for n in verdict["keep"] if str(n).strip().isdigit()}
+    except Exception as e:
+        print(_c(f"  · verification failed ({e}); keeping every finding.", YELLOW))
+        return review
+    for d in verdict.get("dropped", []):
+        if isinstance(d, dict):
+            print(_c(f"  · dropped finding {d.get('n')}: {d.get('why', '')}", DIM))
+    kept = [(kind, f) for n, (kind, f) in enumerate(findings, 1) if n in keep]
+    return {
+        **review,
+        "comments": [f for kind, f in kept if kind == "comments"],
+        "bugs": [f for kind, f in kept if kind == "bugs"],
+    }
 
 
 def _ask_in_checkout(
@@ -323,6 +448,10 @@ def _review_huge_pr(
     # PRInfo counts can't be used here: they are 0 unless the PR came from get_pr.
     print(f"  {diffstat.splitlines()[-1].strip()}")
     print(f"  Diff size: {len(diff.splitlines())} lines ({len(diff) // 1024} KB)")
+    if hardness.verifies(level):
+        # The double-check pass re-reads the whole diff, which is exactly what
+        # does not fit here, so say it is skipped rather than imply it ran.
+        print(_c("  Findings are not double-checked on a diff this size.", DIM))
 
     if hardness.explores(level):
         print(_c(f"  Depth {hardness.label(level)}: exploring the checkout anyway.", DIM))
@@ -340,8 +469,8 @@ def _review_huge_pr(
         explore = True
 
     if not explore:
-        user_msg = _build_user_msg(repo, pr, f"### Diff\n```diff\n{diff}\n```")
-        system_prompt = _build_review_prompt(repo_dir, custom_prompt, pr, level)
+        user_msg = _build_user_msg(repo_dir, repo, pr, f"### Diff\n```diff\n{diff}\n```")
+        system_prompt = _build_review_prompt(repo_dir, repo, custom_prompt, pr, level)
         raw = claude_client.ask(system_prompt, user_msg, model=model, session_name=name)
         return claude_client.extract_json(raw)
 
@@ -353,12 +482,12 @@ def _review_huge_pr(
             f"### Diff\nToo large to include here. The full diff is in `{DIFF_FILE}` at the "
             "checkout root; read it in slices as instructed."
         )
-        system_prompt = _build_review_prompt(repo_dir, custom_prompt, pr, level)
+        system_prompt = _build_review_prompt(repo_dir, repo, custom_prompt, pr, level)
         system_prompt += prompts.HUGE_PR_EXPLORE_ADDENDUM
         print(_c("  Explore mode: Claude is reviewing from a temporary checkout...", DIM))
         raw = claude_client.ask(
             system_prompt,
-            _build_user_msg(repo, pr, diff_section),
+            _build_user_msg(repo_dir, repo, pr, diff_section),
             model=model,
             timeout=claude_client.EXPLORE_TIMEOUT_S,
             readable=worktree,
@@ -494,17 +623,19 @@ def run_approval_loop(review: dict, comment_lookup: dict | None = None) -> list[
     return accepted
 
 
-def post_accepted_comments(repo: str, pr: PRInfo, accepted: list[dict]) -> None:
+def post_accepted_comments(repo: str, pr: PRInfo, accepted: list[dict]) -> list[dict]:
+    """Post each item, carrying on past a failure. Returns the items that failed."""
+    failed: list[dict] = []
     if not accepted:
         print("Nothing to post.")
-        return
+        return failed
 
     print(f"\nPosting {len(accepted)} comment(s) to PR #{pr.number}...")
     for c in accepted:
         file_ = c.get("file")
         line_ = c.get("line")
         reply_to_id = c.get("reply_to_id")
-        body = c["body"]
+        body = sign(c["body"])
         try:
             if reply_to_id:
                 post_pr_review_reply(repo, pr.number, reply_to_id, body)
@@ -529,3 +660,5 @@ def post_accepted_comments(repo: str, pr: PRInfo, accepted: list[dict]) -> None:
                 print("  ✓ general comment")
         except Exception as e:
             print(f"  ✗ failed: {e}")
+            failed.append(c)
+    return failed

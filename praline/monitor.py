@@ -28,7 +28,7 @@ this one runs unattended for hours.
 import time
 from datetime import datetime, timezone
 
-from . import budget, config, github, hardness, memory
+from . import budget, config, github, hardness, knowledge, memory
 from .auto import run_auto
 from .term import BOLD, CYAN, DIM, GREEN, MAGENTA, RED, YELLOW, _c, _rule
 
@@ -74,7 +74,7 @@ def _refresh_knowledge(run: config.Run) -> str:
     so an unattended refresh would spend most of the budget on the part that
     changed least. Redraw it from the menu or the MCP tool. A repo that has no
     map at all does get one, once."""
-    if not config.knowledge_exists(run.repo_dir):
+    if not knowledge.exists(run.repo_dir):
         return ""
     merged = memory.merged_since_last_update(run.repo, run.repo_dir)
     if not merged:
@@ -82,7 +82,7 @@ def _refresh_knowledge(run: config.Run) -> str:
     # Draw the map if this repo has never had one. Redrawing an existing map is
     # the expensive part and codebase shape moves slowly, but a repo only ever
     # watched would otherwise never get one at all.
-    first_map = not config.load_graph(run.repo_dir)["nodes"]
+    first_map = not memory.load_graph(run.repo_dir)["nodes"]
     shown = ", ".join(f"#{p['number']}" for p in merged[:5])
     if len(merged) > 5:
         shown += ", …"
@@ -138,18 +138,18 @@ def run_monitor(
         "a new PR or a new comment (pushes alone do not requalify a PR)"
     )
     print(f"  reviews:  {trigger}")
-    if not config.knowledge_exists(run.repo_dir):
-        knowledge = "none yet — see the warning above"
+    if not knowledge.exists(run.repo_dir):
+        kb_note = "none yet (see the warning above)"
     else:
-        knowledge = "refreshed as PRs merge" if refresh_knowledge else "left alone"
-    print(f"  knowledge: {knowledge}")
+        kb_note = "refreshed as PRs merge" if refresh_knowledge else "left alone"
+    print(f"  knowledge: {kb_note}")
     if budget.ACTIVE is not None:
         print(f"  budget:   {_c(budget.ACTIVE.summary(), CYAN)}")
     else:
         print(_c("  budget:   none, runs until you stop it (--tokens-per-hour caps it)", YELLOW))
     print(_c("  Drafts are skipped. Reviews post with no approval step. Ctrl-C to stop.", YELLOW))
 
-    if config.knowledge_exists(run.repo_dir):
+    if knowledge.exists(run.repo_dir):
         # Costs nothing, and keeps the page in step with whatever template this
         # version of PRaline ships.
         memory.rerender_html(run.repo_dir, run.repo)

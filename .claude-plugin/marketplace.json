@@ -1,0 +1,14 @@
+{
+  "name": "praline",
+  "description": "PRaline, a careful PR reviewer that runs on your own Claude Code.",
+  "owner": {
+    "name": "ameroyer"
+  },
+  "plugins": [
+    {
+      "name": "praline",
+      "source": "./",
+      "description": "PRaline inside Claude Code: an open-PR panel, a knowledge-base panel, review skills, and the PRaline MCP server."
+    }
+  ]
+}
