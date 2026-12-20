@@ -2,7 +2,8 @@
 GitHub operations via the REST API directly (no `gh` CLI dependency).
 
 Auth: a personal access token read from the GITHUB_TOKEN or GH_TOKEN
-environment variable. Prefer a fine-grained PAT scoped to:
+environment variable, or failing that the token of a logged-in `gh` CLI
+(`gh auth token`). Prefer a fine-grained PAT scoped to:
   - Contents: Read-only
   - Pull requests: Read and write (review comments, review requests)
   - Issues: Read and write (only because a PR's top-level comment thread is
@@ -39,6 +40,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from pathlib import Path
 
 import requests
@@ -68,13 +70,31 @@ class PRInfo:
     created_at: str = ""
 
 
+@cache
+def _gh_cli_token() -> str:
+    """The token of a logged-in `gh` CLI, or "" without one.
+
+    Asked once per process: every request needs the token, and spawning `gh`
+    per request would cost a subprocess each. The token comes back on stdout,
+    so it never appears in argv."""
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "token"], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def _token() -> str:
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or _gh_cli_token()
     if not token:
+        _gh_cli_token.cache_clear()  # pick up a `gh auth login` done after this process started
         raise RuntimeError(
-            "No GitHub token found. Create a personal access token and export it "
-            "as GITHUB_TOKEN. Easiest: a classic token (https://github.com/settings/tokens) "
-            "with the `repo` scope. Tighter alternative: a fine-grained token "
+            "No GitHub token found. Either log in with `gh auth login`, or create a "
+            "personal access token and export it as GITHUB_TOKEN. Easiest: a classic "
+            "token (https://github.com/settings/tokens) with the `repo` scope. Tighter "
+            "alternative: a fine-grained token "
             "(https://github.com/settings/personal-access-tokens) scoped to "
             "Contents: Read-only, Pull requests: Read/write, Issues: Read/write "
             "(the last one only because top-level PR comments go through the "
@@ -264,6 +284,18 @@ def get_pr_diff(repo: str, number: int) -> str:
     return resp.text
 
 
+def get_compare_diff(repo: str, base_sha: str, head_sha: str) -> str:
+    """The diff between two commits, e.g. what a PR gained since PRaline last
+    reviewed it. Raises when GitHub no longer has `base_sha` reachable (a
+    force-push), which callers treat as "no incremental diff"."""
+    resp = requests.get(
+        f"{API_ROOT}/repos/{repo}/compare/{base_sha}...{head_sha}",
+        headers={**_headers(), "Accept": "application/vnd.github.v3.diff"},
+    )
+    resp.raise_for_status()
+    return resp.text
+
+
 def fetch_pr_refs(repo_dir: Path, repo: str, pr: PRInfo) -> None:
     """Fetch the PR's base branch and its hidden head ref (`pull/N/head`) so
     both sides of the diff exist locally."""
@@ -369,6 +401,32 @@ def fetch_remote_branch(repo_dir: Path, repo: str, branch: str) -> str:
 def local_commits_behind(repo_dir: Path, ref: str) -> int:
     """How many commits `ref` has that the local HEAD doesn't."""
     return int(_git(repo_dir, "rev-list", "--count", f"HEAD..{ref}").strip())
+
+
+def read_tree(repo_dir: Path, ref: str, *paths: str) -> dict[str, str]:
+    """Every file at or under `paths` as of `ref`: {repo-relative path: text}.
+    Empty when `ref` does not exist or holds none of them.
+
+    One `git cat-file --batch` for the lot rather than a `git show` per file."""
+    listed = _try_git(repo_dir, "ls-tree", "-r", "--name-only", ref, "--", *paths)
+    names = listed.stdout.splitlines() if listed.returncode == 0 else []
+    if not names:
+        return {}
+    out = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        input="".join(f"{ref}:{name}\n" for name in names).encode(),
+        capture_output=True,
+        check=True,
+        cwd=repo_dir,
+    ).stdout
+    files, pos = {}, 0
+    for name in names:
+        header_end = out.index(b"\n", pos)
+        size = int(out[pos:header_end].split()[2])
+        start = header_end + 1
+        files[name] = out[start : start + size].decode("utf-8", errors="replace")
+        pos = start + size + 1
+    return files
 
 
 def get_repo_structure(repo_dir: Path, ref: str, max_files: int = 300) -> str:

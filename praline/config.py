@@ -1,5 +1,7 @@
-"""Paths and file IO for the knowledge base, kept under `.praline/` inside the
-reviewed repo. No logic beyond reading and writing."""
+"""Paths and file IO for PRaline's local state, kept under `.praline/` inside
+the reviewed repo and never committed: the review log, the budget, what was
+seen, and the rendered knowledge pages. The shared knowledge base itself lives
+in `knowledge`. No logic beyond reading and writing."""
 
 import json
 from dataclasses import dataclass
@@ -41,14 +43,6 @@ def knowledge_dir(repo_dir: Path) -> Path:
     return repo_dir / ".praline"
 
 
-def repo_knowledge_file(repo_dir: Path) -> Path:
-    return knowledge_dir(repo_dir) / "repo.md"
-
-
-def pr_history_file(repo_dir: Path) -> Path:
-    return knowledge_dir(repo_dir) / "pr_history.md"
-
-
 def knowledge_md_file(repo_dir: Path) -> Path:
     return knowledge_dir(repo_dir) / "knowledge.md"
 
@@ -62,6 +56,8 @@ def knowledge_state_file(repo_dir: Path) -> Path:
 
 
 def graph_file(repo_dir: Path) -> Path:
+    """Where the module map lived before it moved into the shared knowledge
+    base. Read as a fallback until the next update copies it over."""
     return knowledge_dir(repo_dir) / "graph.json"
 
 
@@ -85,6 +81,11 @@ def review_log_file(repo_dir: Path) -> Path:
     return knowledge_dir(repo_dir) / "review_log.json"
 
 
+def drafts_dir(repo_dir: Path) -> Path:
+    """One `<pr>.json` per drafted, not yet posted review (see `draft`)."""
+    return knowledge_dir(repo_dir) / "drafts"
+
+
 def _read(path: Path) -> str:
     return path.read_text() if path.exists() else ""
 
@@ -102,42 +103,12 @@ def _write_json(path: Path, data: dict) -> None:
     _write(path, json.dumps(data, indent=2, sort_keys=True))
 
 
-def knowledge_exists(repo_dir: Path) -> bool:
-    return repo_knowledge_file(repo_dir).exists() and pr_history_file(repo_dir).exists()
-
-
-def load_repo_knowledge(repo_dir: Path) -> str:
-    return _read(repo_knowledge_file(repo_dir))
-
-
-def save_repo_knowledge(repo_dir: Path, content: str) -> None:
-    _write(repo_knowledge_file(repo_dir), content)
-
-
-def load_pr_history(repo_dir: Path) -> str:
-    return _read(pr_history_file(repo_dir))
-
-
-def save_pr_history(repo_dir: Path, content: str) -> None:
-    _write(pr_history_file(repo_dir), content)
-
-
 def save_knowledge_md(repo_dir: Path, content: str) -> None:
     _write(knowledge_md_file(repo_dir), content)
 
 
 def save_knowledge_html(repo_dir: Path, html: str) -> None:
     _write(knowledge_html_file(repo_dir), html)
-
-
-def load_graph(repo_dir: Path) -> dict:
-    """The module map drawn in the HTML knowledge base: {"nodes": [], "edges": []}."""
-    data = _read_json(graph_file(repo_dir))
-    return data if data.get("nodes") else {"nodes": [], "edges": []}
-
-
-def save_graph(repo_dir: Path, graph: dict) -> None:
-    _write_json(graph_file(repo_dir), graph)
 
 
 def load_knowledge_state(repo_dir: Path) -> dict:

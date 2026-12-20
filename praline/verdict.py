@@ -86,3 +86,25 @@ def count_items(items: list[dict]) -> dict:
         "comments_left": len(replies),
         "comments_resolved": sum(1 for i in replies if i.get("resolved")),
     }
+
+
+# Every comment PRaline posts carries this marker, so PRaline and its panel can
+# tell its own comments from a person's even though both are posted under the
+# same GitHub account. The visible half tells human readers; the HTML comment
+# half is what code matches, since nobody types it by accident.
+MARKER = "<!-- praline -->"
+SIGNATURE = f"\n\n<sub>🍫 PRaline</sub> {MARKER}"
+
+
+def sign(body: str) -> str:
+    """The body as posted: with PRaline's signature, exactly once."""
+    return body if MARKER in body else body.rstrip() + SIGNATURE
+
+
+def is_praline(body: str) -> bool:
+    return MARKER in (body or "")
+
+
+def unsign(body: str) -> str:
+    """The body without the signature, for showing it back to a person or a model."""
+    return (body or "").replace(SIGNATURE, "").replace(MARKER, "").rstrip()

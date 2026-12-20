@@ -10,10 +10,12 @@ the last only because top-level PR comments use the issue-comment endpoint).
 """
 
 import argparse
+import json
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 
-from . import budget, config, hardness, slack, watch
+from . import budget, config, draft, hardness, knowledge, panel, slack, watch
 from .auto import run_auto
 from .github import check_auth, infer_repo_slug, is_git_ignored, list_open_prs
 from .memory import (
@@ -66,14 +68,14 @@ def _ask_since_days() -> int:
 def _do_init_or_update(repo_dir: Path, repo: str, model: str) -> None:
     since_days = _ask_since_days()
     print(f"\n{MASCOT} Let me go dig through the history...")
-    md_path, html_path = update_knowledge(repo_dir, repo, model=model, since_days=since_days)
+    kb_dir, html_path = update_knowledge(repo_dir, repo, model=model, since_days=since_days)
     print(f"\n{_c('✓ Knowledge base ready.', GREEN)}")
-    print(f"  markdown: {_c(str(md_path), CYAN)}")
-    print(f"  html:     {_c(str(html_path), CYAN)}")
+    print(f"  entries: {_c(str(kb_dir), CYAN)}")
+    print(f"  page:    {_c(str(html_path), CYAN)}")
     print(
         _c(
-            f"  Tip: ask me (Claude) to publish {html_path.name} "
-            "as an artifact so you can read it in the browser.",
+            f"  Commit {knowledge.KB_DIR}/ so your teammates' reviews use it too. "
+            "PRaline never commits for you.",
             DIM,
         )
     )
@@ -150,17 +152,15 @@ def _show_pr_status(repo: str, pr) -> None:
 
 
 def _do_view_knowledge(repo_dir: Path) -> None:
-    if not config.knowledge_exists(repo_dir):
+    entries, source = knowledge.load(repo_dir)
+    if not entries:
         print(_c("No knowledge base found yet. Build it first.", YELLOW))
         return
     print(f"\n{_rule('═')}")
-    print(_c("REPO KNOWLEDGE", BOLD))
+    print(_c(f"KNOWLEDGE BASE ({len(entries)} entries, from {source})", BOLD))
     print(_rule("═"))
-    print(config.load_repo_knowledge(repo_dir))
-    print(f"\n{_rule('═')}")
-    print(_c("PR HISTORY", BOLD))
-    print(_rule("═"))
-    print(config.load_pr_history(repo_dir))
+    print(knowledge.to_markdown(entries))
+    print(f"Entries: {repo_dir / knowledge.KB_DIR}")
     print(f"Markdown version: {config.knowledge_md_file(repo_dir)}")
     print(f"HTML version: {config.knowledge_html_file(repo_dir)}")
     artifact_url = config.load_artifact_url(repo_dir)
@@ -203,16 +203,16 @@ def _load_slack(repo_dir: Path, enabled: bool, reviewer_login: str) -> slack.Sla
 
 
 def _warn_if_praline_dir_committable(repo_dir: Path) -> None:
-    """`.praline/` holds the knowledge base, the review log, and possibly a
-    Slack config. None of that belongs in a repo, so say so loudly if the
-    target repo would happily commit it."""
+    """`.praline/` holds the review log, the budget, the rendered pages and
+    possibly a Slack config: one person's local state, none of which belongs in
+    a repo. (The shared knowledge base is `.praline-kb/`, which does.)"""
     if is_git_ignored(repo_dir, ".praline/"):
         return
     print(
         _c(
-            "⚠ .praline/ is not gitignored in this repo. It holds the knowledge base, "
-            "the review log, and any local Slack config — add `.praline/` to .gitignore "
-            "before committing.",
+            "⚠ .praline/ is not gitignored in this repo. It holds your review log, "
+            "budget and any local Slack config: add `.praline/` to .gitignore before "
+            "committing. (Commit .praline-kb/ instead: that is the shared knowledge base.)",
             YELLOW,
         )
     )
@@ -222,7 +222,7 @@ def _do_review(run: config.Run, session: list) -> None:
     """One interactive review, start to finish. Appends to `session`, the list
     the Slack round-up is built from when you quit."""
     repo_dir, repo, model = run.repo_dir, run.repo, run.model
-    if not config.knowledge_exists(repo_dir):
+    if not knowledge.exists(repo_dir):
         print(_c("No knowledge base found yet, so reviews will be less informed.", YELLOW))
         if confirm("Build it now?"):
             _do_init_or_update(repo_dir, repo, model)
@@ -316,7 +316,7 @@ def _main_menu(run: config.Run) -> None:
             "  knowledge base: "
             + (
                 _c("found", GREEN)
-                if config.knowledge_exists(repo_dir)
+                if knowledge.exists(repo_dir)
                 else _c("not built yet", YELLOW)
             )
         )
@@ -325,7 +325,7 @@ def _main_menu(run: config.Run) -> None:
         print("  [1] 🔍 Review a PR")
         print(
             "  [2] 🧠 "
-            + ("Update" if config.knowledge_exists(repo_dir) else "Build")
+            + ("Update" if knowledge.exists(repo_dir) else "Build")
             + " knowledge base"
         )
         print("  [3] 📖 View knowledge base")
@@ -422,6 +422,61 @@ def _add_review_trigger_arg(parser: argparse.ArgumentParser) -> None:
     )
 
 
+# The subcommands the Claude Code panel runs. Each prints exactly one JSON
+# document on stdout, which the panel parses whole.
+JSON_COMMANDS = ("data", "draft", "post", "discard")
+
+
+def _print_json(args: argparse.Namespace, path: Path) -> None:
+    """Run one JSON subcommand. PRaline's own progress goes to stderr, so
+    stdout holds the document alone; a failure is JSON too, so the panel can
+    show the reason."""
+    try:
+        with redirect_stdout(sys.stderr):
+            data = _json_result(args, path)
+    except Exception as e:
+        print(json.dumps({"error": str(e)}))
+        sys.exit(1)
+    print(json.dumps(data))
+
+
+def _json_result(args: argparse.Namespace, path: Path) -> dict:
+    """`data` runs without a checkout when `--repo` names the repo, so a panel
+    can show any repo the user can read. The others review or post, which
+    needs the checkout the review log and drafts live in."""
+    repo_dir = panel.checkout_for(path, args.repo)
+    repo = args.repo or infer_repo_slug(repo_dir)
+    if args.command == "data":
+        if args.view == "prs":
+            return {
+                "repo": repo,
+                "checkout": str(repo_dir) if repo_dir else None,
+                "prs": panel.pr_rows(repo_dir, repo),
+            }
+        if args.view == "comments":
+            if args.pr is None:
+                raise ValueError("`data comments` needs a PR number")
+            return {"repo": repo, "pr": args.pr, "comments": panel.pr_comments(repo, args.pr)}
+        return panel.knowledge_view(repo_dir, repo)
+
+    if repo_dir is None:
+        raise ValueError(f"Reviewing needs a local checkout of {repo}: pass its path as --dir.")
+    if args.command == "draft":
+        pr, saved = draft.create(repo_dir, repo, args.pr, hardness.clamp(args.hardness), args.model)
+        return {"repo": repo, "pr": pr.number, **draft.summary(saved, pr.head_sha)}
+    if args.command == "post":
+        pr, chosen, _ = draft.post(
+            repo_dir, repo, args.pr, args.indices, request_review=not args.no_request_review
+        )
+        return {"repo": repo, "pr": pr.number, "url": pr.url, "posted": len(chosen)}
+    draft.discard(repo_dir, args.pr)
+    return {"repo": repo, "pr": args.pr, "discarded": True}
+
+
+def _indices(raw: str) -> list[int]:
+    return [int(i) for i in raw.split(",") if i.strip()]
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="praline",
@@ -493,9 +548,44 @@ def main():
         help="Report what's new without acknowledging it, so the next check reports it again",
     )
 
+    data_parser = subparsers.add_parser(
+        "data",
+        help="Print one view as JSON for the Claude Code panels: prs, comments PR, knowledge",
+    )
+    _add_common_args(data_parser, subcommand=True)
+    data_parser.add_argument("view", choices=("prs", "comments", "knowledge"))
+    data_parser.add_argument("pr", nargs="?", type=int, help="The PR, for `comments`")
+
+    draft_parser = subparsers.add_parser(
+        "draft",
+        help="Review one PR and save the draft without posting; prints it as JSON",
+    )
+    _add_common_args(draft_parser, subcommand=True)
+    draft_parser.add_argument("pr", type=int)
+
+    post_parser = subparsers.add_parser(
+        "post", help="Post the chosen comments of a saved draft; prints the result as JSON"
+    )
+    _add_common_args(post_parser, subcommand=True)
+    post_parser.add_argument("pr", type=int)
+    post_parser.add_argument(
+        "--indices",
+        type=_indices,
+        required=True,
+        metavar="0,2,3",
+        help="Which comments of the draft to post, by index",
+    )
+
+    discard_parser = subparsers.add_parser("discard", help="Delete a saved draft")
+    _add_common_args(discard_parser, subcommand=True)
+    discard_parser.add_argument("pr", type=int)
+
     args = parser.parse_args()
 
     repo_dir = Path(args.dir).expanduser().resolve()
+    if args.command in JSON_COMMANDS:
+        _print_json(args, repo_dir)
+        return
     if not repo_dir.is_dir():
         print(_c(f"Not a directory: {repo_dir}", RED))
         sys.exit(1)

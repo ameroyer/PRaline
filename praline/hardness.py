@@ -15,6 +15,9 @@ DEFAULT = 0
 # From this level up, a review runs against a read-only checkout of the PR head
 # so Claude can read callers and neighbouring code, not just the diff.
 EXPLORE_FROM = 3
+# From this level up, a second Claude call tries to refute each finding before
+# anything is shown, and drops the ones it cannot back with the code.
+VERIFY_FROM = 2
 
 
 @dataclass(frozen=True)
@@ -116,11 +119,13 @@ pads itself with invented nits is a failed exhaustive review.
 LEVELS: dict[int, Level] = {
     0: Level(0, "light", "high-level comments a teammate would actually say out loud", _LIGHT),
     1: Level(1, "standard", "a full pass over every changed file", _STANDARD),
-    2: Level(2, "thorough", "edge cases, error paths, security, tests", _THOROUGH),
+    2: Level(
+        2, "thorough", "edge cases, error paths, security, tests; findings double-checked", _THOROUGH
+    ),
     3: Level(
         3,
         "exhaustive",
-        "adversarial audit, reads the repo around the diff",
+        "adversarial audit, reads the repo around the diff; findings double-checked",
         _EXHAUSTIVE,
     ),
 }
@@ -147,6 +152,11 @@ def label(level: int) -> str:
 def explores(level: int) -> bool:
     """Whether this level reviews from a checkout instead of the diff alone."""
     return clamp(level) >= EXPLORE_FROM
+
+
+def verifies(level: int) -> bool:
+    """Whether this level runs the verification pass over its findings."""
+    return clamp(level) >= VERIFY_FROM
 
 
 def choices_help() -> str:

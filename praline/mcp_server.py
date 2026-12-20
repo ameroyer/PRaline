@@ -23,23 +23,15 @@ Two rules shape the design:
 
 import json
 import os
-import sys
 from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from . import config, hardness, slack, watch
-from .github import check_auth, get_pr, infer_repo_slug, list_open_prs
-from .memory import last_updated_at, merged_since_last_update, update_knowledge
-from .reviewer import (
-    get_pr_status,
-    has_suggestion,
-    log_review,
-    post_accepted_comments,
-    rerequest_review,
-    review_pr,
-)
-from .verdict import count_items, flatten_review, status_label
+from . import config, draft, hardness, knowledge, panel, slack, watch
+from .github import check_auth, get_pr, infer_repo_slug
+from .memory import last_updated_at, load_graph, merged_since_last_update, update_knowledge
+from .reviewer import get_pr_status
+from .verdict import count_items
 
 # mcp 2.x renamed FastMCP to MCPServer and moved it up a level. The two expose
 # the same three things this module uses (constructor, `.tool()`, `.run()`), so
@@ -47,8 +39,10 @@ from .verdict import count_items, flatten_review, status_label
 try:
     try:
         from mcp.server import MCPServer as _Server
+        from mcp.server.mcpserver.exceptions import ToolError
     except ImportError:
         from mcp.server.fastmcp import FastMCP as _Server
+        from mcp.server.fastmcp.exceptions import ToolError
 except ModuleNotFoundError:  # pragma: no cover - import-time guidance only
     raise SystemExit(
         "The MCP server needs the `mcp` package, which is an optional extra.\n"
@@ -57,19 +51,22 @@ except ModuleNotFoundError:  # pragma: no cover - import-time guidance only
 
 server = _Server("praline")
 
-# Drafted reviews, keyed by (repo, pr number), so post_review can post exactly
-# what review_pr showed instead of re-running a review that would come back
-# subtly different. Process-local and deliberately not persisted: a draft is
-# only meaningful for as long as the conversation that produced it.
-_DRAFTS: dict[tuple[str, int], dict] = {}
-
 
 @contextmanager
 def _captured():
-    """Run a tool body with stdout diverted into a buffer."""
+    """Run a tool body with stdout diverted into a buffer.
+
+    Any failure is re-raised as a ToolError: the SDK replaces the message of
+    every other exception with a generic one, which would hide advice such as
+    how to log in to GitHub."""
     buffer = StringIO()
     with redirect_stdout(buffer):
-        yield buffer
+        try:
+            yield buffer
+        except ToolError:
+            raise
+        except Exception as e:
+            raise ToolError(str(e)) from e
 
 
 def _resolve(repo_dir: str | None) -> tuple[Path, str]:
@@ -104,26 +101,12 @@ def _slack_config(repo_dir: Path, login: str):
 
 @server.tool()
 def list_prs(repo_dir: str | None = None) -> str:
-    """List the repo's open pull requests, each tagged new / updated / seen
-    since PRaline last looked, with the PR it is stacked on if it is part of a
-    stack. Read-only."""
+    """List the repo's open pull requests in review order: each tagged new /
+    updated / seen since PRaline last looked, with a one-paragraph blurb, the PR
+    it is stacked on if any, and PRaline's last verdict on it. Read-only."""
     with _captured() as log:
         path, repo = _resolve(repo_dir)
-        prs = list_open_prs(repo)
-        changes = watch.classify(path, prs)
-        rows = [
-            {
-                "number": c.pr.number,
-                "title": c.pr.title,
-                "author": c.pr.author,
-                "draft": c.pr.draft,
-                "url": c.pr.url,
-                "state": c.status,
-                "updated_at": c.pr.updated_at,
-                "stacked_on": c.parent,
-            }
-            for c in changes
-        ]
+        rows = panel.pr_rows(path, repo)
     return _reply(log, repo=repo, open_prs=len(rows), prs=rows)
 
 
@@ -161,52 +144,42 @@ def check_new(mark_seen: bool = False, repo_dir: str | None = None) -> str:
 
 @server.tool()
 def review_pr_draft(
-    pr: int, hardness_level: int = hardness.DEFAULT, repo_dir: str | None = None
+    pr: int,
+    hardness_level: int = hardness.DEFAULT,
+    model: str | None = None,
+    repo_dir: str | None = None,
 ) -> str:
     """Review a pull request and return the draft comments WITHOUT posting
     anything to GitHub. Show the draft to the user; use post_review to publish
-    the comments they approve.
+    the comments they approve. The draft is saved in the repo's .praline/drafts/,
+    so it also shows in the PRaline panel and survives a restart.
 
     hardness_level is how hard to look: 0 = light (default, high-level comments
     only), 1 = standard (every changed file), 2 = thorough (edge cases, error
-    paths, security, tests), 3 = exhaustive (adversarial, also reads the repo
-    around the diff). Higher levels are slower and cost more.
+    paths, security, tests; findings double-checked), 3 = exhaustive (adversarial,
+    also reads the repo around the diff). Higher levels are slower and cost more.
+    model is a Claude model alias such as sonnet, opus or haiku; omit it for
+    PRaline's default.
     """
     with _captured() as log:
         path, repo = _resolve(repo_dir)
         level = hardness.clamp(hardness_level)
-        info = get_pr(repo, pr)
-        review = review_pr(
-            path, repo, info, model=_model(), custom_prompt=None, interactive=False, level=level
-        )
-        items = flatten_review(review)
-        _DRAFTS[(repo, pr)] = {"review": review, "items": items, "pr": info, "level": level}
-        drafted = [
-            {
-                "index": i,
-                "kind": item.get("severity", "nit"),
-                "file": item.get("file"),
-                "line": item.get("line"),
-                "start_line": item.get("start_line"),
-                "reply_to_id": item.get("reply_to_id"),
-                "resolves_thread": bool(item.get("resolved")),
-                "has_suggestion": has_suggestion(item),
-                "body": item.get("body", ""),
-            }
-            for i, item in enumerate(items)
-        ]
+        model = model or _model()
+        info, saved = draft.create(path, repo, pr, level, model)
+        drafted = draft.summary(saved, info.head_sha)
     return _reply(
         log,
         repo=repo,
         number=pr,
         title=info.title,
         url=info.url,
-        depth=hardness.label(level),
-        verdict=status_label(review),
+        depth=drafted["level"],
+        model=model,
+        verdict=drafted["verdict"],
         posted=False,
         next_step="Show these to the user, then call post_review with the indices they approve.",
-        comments=drafted,
-        **count_items(items),
+        comments=drafted["items"],
+        **count_items(saved["items"]),
     )
 
 
@@ -218,49 +191,24 @@ def post_review(
     request_review: bool = True,
     repo_dir: str | None = None,
 ) -> str:
-    """Post comments from the draft that review_pr_draft produced. THIS WRITES
-    TO GITHUB, publicly and under the user's account: only call it once the
-    user has seen the draft and said which comments to post.
+    """Post comments from the draft that review_pr_draft (or the PRaline panel)
+    saved. THIS WRITES TO GITHUB, publicly and under the user's account: only
+    call it once the user has seen the draft and said which comments to post.
 
     indices selects comments by their index in the draft; omit it to post all
-    of them. notify_slack additionally pings the PR author (needs Slack set up).
+    of them. Refused when the PR got new commits since the draft. notify_slack
+    additionally pings the PR author (needs Slack set up).
     """
     with _captured() as log:
         path, repo = _resolve(repo_dir)
-        draft = _DRAFTS.get((repo, pr))
-        if draft is None:
-            raise ValueError(
-                f"No draft review for {repo}#{pr} in this session. "
-                "Call review_pr_draft first, and show the user the result."
-            )
-        items = draft["items"]
-        if indices is None:
-            chosen = list(items)
-        else:
-            out_of_range = [i for i in indices if not 0 <= i < len(items)]
-            if out_of_range:
-                raise ValueError(
-                    f"No comment at index {out_of_range}: the draft has {len(items)} "
-                    "comment(s), indexed from 0."
-                )
-            chosen = [items[i] for i in indices]
-        if not chosen:
-            raise ValueError("Nothing selected, so nothing was posted.")
-
-        info = draft["pr"]
-        post_accepted_comments(repo, info, chosen)
-        log_review(path, info, draft["review"], chosen)
-
-        login = check_auth()
-        if request_review:
-            rerequest_review(repo, info, login)
+        info, chosen, review = draft.post(path, repo, pr, indices, request_review=request_review)
         slack_note = "not requested"
         if notify_slack:
-            cfg, problem = _slack_config(path, login)
+            cfg, problem = _slack_config(path, check_auth())
             if cfg is None:
                 slack_note = f"skipped: {problem}"
             else:
-                slack.notify_review(cfg, repo, info, chosen, draft["review"])
+                slack.notify_review(cfg, repo, info, chosen, review)
                 slack_note = "sent"
     return _reply(
         log,
@@ -268,7 +216,6 @@ def post_review(
         number=pr,
         url=info.url,
         posted=len(chosen),
-        of_drafted=len(items),
         slack=slack_note,
         **count_items(chosen),
     )
@@ -280,23 +227,26 @@ def update_knowledge_base(
     redraw_module_map: bool = True,
     repo_dir: str | None = None,
 ) -> str:
-    """Rebuild the repo's knowledge base: what the code does, the conventions,
-    and the lessons from PRs merged in the last since_days days. Also redraws
-    the module map shown in the HTML version. Slow (minutes), and it costs a
-    few Claude calls, so do not call it speculatively.
+    """Update the repo's shared knowledge base: what the code does, the
+    conventions, and the lessons from PRs merged in the last since_days days.
+    Also redraws the module map. Slow (minutes), and it costs a few Claude
+    calls, so do not call it speculatively.
 
-    Writes only inside the repo's .praline/ directory."""
+    Writes one file per entry into .praline-kb/ in the working tree (meant to
+    be committed by the user, never by PRaline) and the local pages in
+    .praline/."""
     with _captured() as log:
         path, repo = _resolve(repo_dir)
-        md_path, html_path = update_knowledge(
+        kb_dir, html_path = update_knowledge(
             path, repo, model=_model(), since_days=since_days, with_graph=redraw_module_map
         )
-        graph = config.load_graph(path)
+        graph = load_graph(path)
     return _reply(
         log,
         repo=repo,
-        markdown=str(md_path),
+        entries_dir=str(kb_dir),
         html=str(html_path),
+        next_step="Tell the user to review and commit .praline-kb/ so teammates share it.",
         modules_mapped=len(graph["nodes"]),
         dependencies=len(graph["edges"]),
         updated_at=str(last_updated_at(path)),
@@ -305,29 +255,36 @@ def update_knowledge_base(
 
 @server.tool()
 def knowledge_base(include_content: bool = False, repo_dir: str | None = None) -> str:
-    """Where the repo's knowledge base lives and how current it is: the
-    markdown and HTML paths, the published artifact link if one was recorded,
-    when it was last built, and which PRs have been merged since. Pass
-    include_content to get the full markdown document back as well."""
+    """Where the repo's knowledge base lives and how current it is: the entry
+    directory, the HTML page, the published artifact link if one was recorded,
+    when it was last updated, how many entries each section holds, and which
+    PRs have been merged since. Pass include_content to get every entry back as
+    one markdown document as well."""
     with _captured() as log:
         path, repo = _resolve(repo_dir)
-        exists = config.knowledge_exists(path)
+        entries, source = knowledge.load(path)
+        exists = bool(entries)
         stale = merged_since_last_update(repo, path) if exists else []
-        graph = config.load_graph(path)
+        graph = load_graph(path)
         payload = {
             "repo": repo,
             "exists": exists,
-            "markdown": str(config.knowledge_md_file(path)),
+            "source": source,
+            "entries_dir": str(path / knowledge.KB_DIR),
+            "sections": {
+                label: sum(1 for e in entries if e.section == key)
+                for key, label in knowledge.SECTIONS.items()
+            },
             "html": str(config.knowledge_html_file(path)),
             "artifact_url": config.load_artifact_url(path),
-            "updated_at": str(last_updated_at(path)) if exists else None,
+            "updated_at": str(last_updated_at(path, entries)) if exists else None,
             "modules_mapped": len(graph["nodes"]),
             "merged_since_update": [
                 {"number": p["number"], "title": p["title"]} for p in stale
             ],
         }
         if include_content:
-            payload["content"] = config.knowledge_md_file(path).read_text() if exists else ""
+            payload["content"] = knowledge.to_markdown(entries)
     return _reply(log, **payload)
 
 
@@ -358,13 +315,9 @@ def review_depths() -> str:
 
 
 def main() -> None:
-    try:
-        check_auth()
-    except Exception as e:
-        # Fail at startup rather than on the first tool call: a server that
-        # cannot reach GitHub has nothing useful to offer.
-        print(f"PRaline MCP server: GitHub auth failed: {e}", file=sys.stderr)
-        raise SystemExit(1)
+    # No GitHub check here: Claude Code never restarts a server that failed to
+    # start, so a missing login would disable it until the next session. A tool
+    # call without one fails with the login instructions instead.
     server.run()
 
 

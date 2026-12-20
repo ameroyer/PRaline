@@ -196,6 +196,7 @@
         <li><a href="#knowledge">The knowledge base</a></li>
         <li><a href="#module-map">The module map</a></li>
         <li><a href="#mcp">The MCP server</a></li>
+        <li><a href="#plugin">The Claude Code plugin</a></li>
         <li><a href="#claude">The Claude backend</a></li>
         <li><a href="#security">Secrets and data flow</a></li>
         <li><a href="#invariants">Invariants</a></li>
@@ -246,23 +247,28 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
       <table>
         <tr><th>Module</th><th class="num">Lines</th><th>Job</th></tr>
         <tr><td><code>cli.py</code></td><td class="num">~465</td><td>Entry point (<code>praline = praline.cli:main</code>). Argument parsing and the main menu. All <code>input()</code> prompts live here or in <code>reviewer.py</code>.</td></tr>
-        <tr><td><code>github.py</code></td><td class="num">~550</td><td>Every GitHub call, REST and GraphQL, via <code>requests</code> (no <code>gh</code> CLI dependency), plus local git helpers and the per-run comment cache. This is the safety boundary; see <a href="#invariants">Invariants</a>.</td></tr>
-        <tr><td><code>reviewer.py</code></td><td class="num">~510</td><td>Assembles the review request, flattens Claude's reply into postable items, runs the approval loop, posts accepted comments, writes the review log and re-requests your review.</td></tr>
-        <tr><td><code>prompts.py</code></td><td class="num">~385</td><td>The system prompts (PR review, codebase scan, repo knowledge, PR history, module map) plus <code>KB_STYLE</code>, the writing rules shared by the knowledge-base prompts. The review output schema is defined here, in prose.</td></tr>
-        <tr><td><code>memory.py</code></td><td class="num">~220</td><td>Decides what the knowledge base <em>says</em>: scans the codebase, folds in merged PRs, guards against a rewrite erasing the previous document. Rendering lives in <code>render.py</code>.</td></tr>
+        <tr><td><code>github.py</code></td><td class="num">~550</td><td>Every GitHub call, REST and GraphQL, via <code>requests</code>, plus local git helpers (including <code>read_tree</code>, which reads a directory as of a ref) and the per-run comment cache. The token comes from <code>GITHUB_TOKEN</code>/<code>GH_TOKEN</code>, else once per process from <code>gh auth token</code>. This is the safety boundary; see <a href="#invariants">Invariants</a>.</td></tr>
+        <tr><td><code>reviewer.py</code></td><td class="num">~510</td><td>Assembles the review request (knowledge and <code>REVIEW.md</code>-style rules from the base branch, the conversation, the diff since the last review, all PR text fenced as untrusted), runs the verification pass, the approval loop, posts and signs accepted comments, writes the review log and re-requests your review.</td></tr>
+        <tr><td><code>prompts.py</code></td><td class="num">~385</td><td>The system prompts (PR review, verification, codebase scan, repo knowledge, PR history, module map) plus <code>KB_STYLE</code> and <code>KB_OPS_FORMAT</code>, the writing rules and the add/update/remove contract shared by the knowledge-base prompts. The review output schema is defined here, in prose.</td></tr>
+        <tr><td><code>memory.py</code></td><td class="num">~220</td><td>Runs the knowledge-base passes: the first codebase scan, the code pass, the merged-PR pass, the module map, and re-rendering the local pages. Decides what to ask; <code>knowledge.py</code> holds and edits the entries.</td></tr>
+        <tr><td><code>knowledge.py</code></td><td class="num">~375</td><td>The shared knowledge base: one markdown file per entry under <code>.praline-kb/&lt;section&gt;/</code>. Parses and writes entries, loads them from a ref, the working tree or the legacy documents, and <code>apply</code>s a pass's operations with validation. See <a href="#knowledge">The knowledge base</a>.</td></tr>
+        <tr><td><code>draft.py</code></td><td class="num">~105</td><td>Drafted, unposted reviews in <code>.praline/drafts/</code>: <code>create</code> (review and save), <code>save</code>, <code>load</code>, <code>summary</code> (the numbered form every front end shows) and <code>post</code>, which posts chosen indices, logs the review and refuses when the PR's head moved. Shared by the CLI (<code>draft</code>, <code>post</code>, <code>discard</code>), the MCP server and the panel.</td></tr>
+        <tr><td><code>panel.py</code></td><td class="num">~130</td><td>The data the Claude Code panels draw, as plain dicts: open PRs with blurbs and PRaline's last verdict, a PR's comments flagged by author, the knowledge base by section. Printed by <code>praline data</code>; <code>list_prs</code> in the MCP server reuses it.</td></tr>
         <tr><td><code>monitor.py</code></td><td class="num">~160</td><td>The unattended watch loop (<code>praline monitor</code>): one loop around <code>auto.run_auto</code> that survives failures and waits out an exhausted budget. See <a href="#monitor">Monitor mode</a>.</td></tr>
         <tr><td><code>budget.py</code></td><td class="num">~155</td><td>The rolling-window token cap. Pure, imports nothing from the package, and <code>claude_client.ask</code> is its only caller. See <a href="#monitor">Monitor mode</a>.</td></tr>
         <tr><td><code>auto.py</code></td><td class="num">~185</td><td>Non-interactive mode (<code>praline auto</code>): picks PRs, reviews them, posts every comment, no prompts. See <a href="#auto-mode">Auto mode</a>.</td></tr>
         <tr><td><code>slack.py</code></td><td class="num">~330</td><td>Optional Slack notifications: config loading, user resolution, the author/reviewer group chat, and the reviewer round-up. Depends only on <code>verdict</code> and <code>term</code>.</td></tr>
-        <tr><td><code>verdict.py</code></td><td class="num">~90</td><td>What a finished review is, as pure functions over dicts: the <code>ready</code>/<code>minor</code>/<code>wip</code> vocabulary, <code>flatten_review</code>, <code>overview_of</code>, <code>count_items</code>, <code>reviewed_entry</code>. Imports nothing, so any module can read a review without pulling in another.</td></tr>
+        <tr><td><code>verdict.py</code></td><td class="num">~90</td><td>What a finished review is, as pure functions over dicts: the <code>ready</code>/<code>minor</code>/<code>wip</code> vocabulary, <code>flatten_review</code>, <code>overview_of</code>, <code>count_items</code>, <code>reviewed_entry</code>, and the comment signature (<code>sign</code>, <code>is_praline</code>, <code>unsign</code>). Imports nothing, so any module can read a review without pulling in another.</td></tr>
         <tr><td><code>watch.py</code></td><td class="num">~205</td><td>What changed since the last look (<code>seen_state.json</code>, the 🆕/🔄 icons) and <code>order_prs</code>, the stack-aware review order shared by the CLI and auto mode.</td></tr>
         <tr><td><code>claude_client.py</code></td><td class="num">~190</td><td>Owns the model: <code>ask()</code> runs a single headless <code>claude</code> turn and returns its text, <code>extract_json()</code> parses a reply that was meant to be JSON. Holds the tool allow/deny lists and strips credentials from the child environment.</td></tr>
-        <tr><td><code>config.py</code></td><td class="num">~195</td><td>Paths and load/save helpers for the <code>.praline/</code> files, plus <code>Run</code>, the dataclass holding one invocation's settings. No logic beyond file IO.</td></tr>
+        <tr><td><code>config.py</code></td><td class="num">~195</td><td>Paths and load/save helpers for the local <code>.praline/</code> files (review log, budget, seen state, rendered pages), plus <code>Run</code>, the dataclass holding one invocation's settings. No logic beyond file IO.</td></tr>
         <tr><td><code>render.py</code></td><td class="num">~150</td><td>Turns the knowledge base into documents: the combined markdown file, and the HTML page with the stat tiles and module map. Calls nothing but <code>markdown</code> and the template, so it can be exercised on its own.</td></tr>
-        <tr><td><code>hardness.py</code></td><td class="num">~155</td><td>The four review depth levels. Mostly prose: one prompt addendum per level, plus <code>clamp</code>, <code>label</code> and <code>explores</code>. Imports nothing. See <a href="#depth">Review depth</a>.</td></tr>
+        <tr><td><code>hardness.py</code></td><td class="num">~155</td><td>The four review depth levels. Mostly prose: one prompt addendum per level, plus <code>clamp</code>, <code>label</code>, <code>explores</code> and <code>verifies</code>. Imports nothing. See <a href="#depth">Review depth</a>.</td></tr>
         <tr><td><code>graph.py</code></td><td class="num">~105</td><td>Asks Claude for the repo's module map and <em>validates</em> what comes back, then labels the counts <code>github.repo_counts</code> returns. Runs no subprocess of its own. See <a href="#module-map">The module map</a>.</td></tr>
         <tr><td><code>mcp_server.py</code></td><td class="num">~370</td><td>The optional MCP server (<code>praline-mcp</code>), exposing the same operations as tools for Claude. See <a href="#mcp">The MCP server</a>.</td></tr>
         <tr><td><code>term.py</code></td><td class="num">~30</td><td>ANSI colors, <code>_c</code> / <code>_rule</code>, and <code>confirm()</code>, the shared yes/no prompt. Used by every module that prints.</td></tr>
+        <tr><td><code>hooks/<wbr>register.tsx</code></td><td class="num">~455</td><td>Not Python: the Claude Code plugin's hooks module, drawing the two panels. Tested by <code>hooks/register.test.tsx</code>; its state contract is <code>types/index.d.ts</code>. See <a href="#plugin">The Claude Code plugin</a>.</td></tr>
+        <tr><td><code>skills/*/<wbr>SKILL.md</code></td><td class="num"></td><td>Prose: the plugin's <code>review</code>, <code>knowledge</code> and <code>triage</code> skills, which drive the MCP tools.</td></tr>
         <tr><td><code>templates/<wbr>knowledge.html</code></td><td class="num">~540</td><td>Not code: the standalone HTML shell for the knowledge base, filled in by <code>render.knowledge_html</code>. Includes the dependency-free JavaScript that lays out the module map.</td></tr>
       </table>
       </div>
@@ -285,11 +291,12 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
       <p>The sequence:</p>
       <ol>
         <li><code>github.list_open_prs</code> lists open PRs; the user picks one and sees a small status line (diff size, who has commented).</li>
-        <li><code>reviewer.review_pr</code> fetches the raw diff and the full existing conversation (top-level comments plus line-level threads, tagged with comment ids), builds the system prompt from <code>prompts.DEFAULT_REVIEW_PROMPT</code> (or a custom prompt file) plus the knowledge base, and makes one <code>claude_client.ask</code> call.</li>
+        <li><code>reviewer.review_pr</code> fetches the raw diff and the full existing conversation (top-level comments plus line-level threads, tagged with comment ids, PRaline's own labelled <strong>PRaline (you)</strong>), and on a re-review the diff since the head it last reviewed (<code>_changes_since_last_review</code>). It builds the system prompt from <code>prompts.DEFAULT_REVIEW_PROMPT</code> (or a custom prompt file) plus the repo's <code>REVIEW.md</code> / <code>CLAUDE.md</code> / <code>AGENTS.md</code> and the knowledge base, both read from the base branch, and makes one <code>claude_client.ask</code> call. Everything the PR author controls goes in one <code>&lt;untrusted&gt;</code> fence (<code>_untrusted</code>).</li>
+        <li>At depth 2 and up, <code>reviewer._verify</code> makes a second call with <code>prompts.VERIFY_PROMPT</code>: the diff and the numbered new findings, answered with the numbers to keep. Replies and the summary are not checked. A failed verification keeps everything. A PR too large for GitHub's diff endpoint skips it, since the pass rereads the whole diff, and <code>_review_huge_pr</code> prints that it did.</li>
         <li>Claude must answer with a single JSON object: a <code>summary</code>, <code>replies</code> to existing threads (with <code>reply_to_id</code> and an optional <code>resolved</code> flag), new <code>comments</code> (severity <code>bug</code> / <code>warning</code> / <code>nit</code>) and <code>bugs</code>. <code>review_pr</code> strips markdown fences defensively and <code>json.loads</code> the rest.</li>
         <li><code>reviewer.flatten_review</code> turns that object into one ordered list of postable items (summary, replies, bugs, comments). Both the approval loop and auto mode consume that shape, so ordering changes hit both.</li>
         <li><code>reviewer.run_approval_loop</code> prints an overview of everything, then goes item by item: accept, reject or edit. The summary is the first item and, if accepted, becomes the top-level PR comment.</li>
-        <li>After a final confirmation, <code>reviewer.post_accepted_comments</code> posts each item: replies go into their original thread (and can mark it resolved), items with a file and line become line comments (pinned to the head sha the review was written against), the rest become general comments.</li>
+        <li>After a final confirmation, <code>reviewer.post_accepted_comments</code> signs each body (<code>verdict.sign</code>) and posts it: replies go into their original thread (and can mark it resolved), items with a file and line become line comments (pinned to the head sha the review was written against), the rest become general comments.</li>
         <li>Then three tail steps, in this order and all non-fatal: <code>reviewer.log_review</code> records the review in <code>.praline/review_log.json</code>, <code>reviewer.rerequest_review</code> puts you back on the PR's reviewer list, and <code>slack.notify_review</code> posts to Slack if <code>--slack</code> is on. Logging comes first on purpose: the memory must survive a Slack or GitHub hiccup in the other two.</li>
       </ol>
       <p>
@@ -599,40 +606,43 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
 
       <h2 id="knowledge">The knowledge base</h2>
       <p>
-        Menu option 2 calls <code>memory.update_knowledge</code>, which returns the
-        <code>(markdown, html)</code> paths so the CLI can print them. It writes into
-        <code>.praline/</code> inside the reviewed repo, not inside PRaline:
+        The knowledge base is shared: it lives in the reviewed repo under <code>.praline-kb/</code>
+        and is meant to be committed, so every teammate's PRaline reviews with the same one. Its
+        unit is the <em>entry</em>, one markdown file per idea, at
+        <code>.praline-kb/&lt;section&gt;/&lt;slug&gt;.md</code>, with a three-line header
+        (<code>title</code>, <code>sources</code>, <code>updated</code>). <code>knowledge.Entry</code>
+        is that file in memory; its id is <code>section/slug</code>. The module map sits beside the
+        entries as <code>map.json</code>.
       </p>
-      <div class="tablewrap">
-      <table>
-        <tr><th>File</th><th>Written by</th><th>Contents</th></tr>
-        <tr><td><code>repo.md</code></td><td><code>scan_codebase</code> or <code>build_repo_knowledge</code></td><td>Architecture, module reference, conventions, invariants, pain points.</td></tr>
-        <tr><td><code>pr_history.md</code></td><td><code>build_pr_history</code></td><td>Lessons from merged PRs in the chosen window, every claim cited as <code>(#123)</code> and linkified to the PR page.</td></tr>
-        <tr><td><code>knowledge.md</code></td><td><code>render_knowledge_md</code></td><td>The two halves stitched together under one title, for reading and grepping.</td></tr>
-        <tr><td><code>knowledge.html</code></td><td><code>render_knowledge_html</code></td><td>The same document through <code>templates/knowledge.html</code>, standalone and publishable.</td></tr>
-        <tr><td><code>knowledge_state.json</code></td><td><code>update_knowledge</code></td><td>Build timestamp, used to detect newly merged PRs.</td></tr>
-        <tr><td><code>artifact_url.txt</code></td><td>you, optionally</td><td>Pointer to a published copy of the HTML.</td></tr>
-      </table>
-      </div>
       <p>
-        <code>repo.md</code> is built two different ways, and which one runs is decided by whether
-        it already has content:
+        One file per entry is the sharing design, not a storage detail. A single document rewritten
+        by a model on every update conflicts on every concurrent update; separate files only collide
+        when two people edit the same idea, and the conflict is a few lines long. The section list is
+        <code>knowledge.SECTIONS</code>; a section is a folder.
+      </p>
+      <p>
+        Menu option 2 (or the MCP <code>update_knowledge_base</code> tool) calls
+        <code>memory.update_knowledge</code>. Every pass returns <strong>operations</strong>, never a
+        document: <code>add</code> (section, title, body, sources), <code>update</code> by id, and
+        <code>remove</code> by id with a reason. The contract is <code>prompts.KB_OPS_FORMAT</code>,
+        appended to every knowledge prompt. <code>knowledge.apply</code> carries them out and checks
+        all of it: an add to a section the pass may not write (<code>CODE_SECTIONS</code> or
+        <code>PR_SECTIONS</code>), an unknown id, an empty title or body are dropped and reported. A
+        pass removing more than half the entries has its removals ignored. Anything not mentioned is
+        kept, so an update can no longer erase what it forgot to repeat. Each change is printed.
       </p>
       <ul>
         <li><strong>First build: <code>scan_codebase</code>.</strong> A tool-enabled Claude turn
-        runs with <code>cwd</code> set to the repo and reads it directly
-        (<code>Read</code>, <code>Glob</code>,
-        <code>Grep</code>). It follows entry points and imports rather than guessing from a file
-        list, so this is the pass that produces the module reference and the invariants. Slow, and
-        it runs once. Timeout is <code>EXPLORE_TIMEOUT_S</code>, not the default.</li>
-        <li><strong>Every later build: <code>build_repo_knowledge</code>.</strong> No tools. It
-        looks up the default branch via the GitHub API, runs
-        <code>github.fetch_remote_branch</code>, and reads <code>git ls-tree</code> /
-        <code>git log</code> off the resulting <code>origin/&lt;branch&gt;</code> ref instead of
-        <code>HEAD</code>, so a stale local checkout cannot skew it. <code>git fetch</code> only
-        updates <code>refs/remotes/*</code>, never the working tree, the index, or local branches.
-        If your checkout was behind, a one-line note reports by how many commits; if the fetch
-        failed outright, it says why and falls back to reading <code>HEAD</code>.</li>
+        runs with <code>cwd</code> set to the repo and reads it directly (<code>Read</code>,
+        <code>Glob</code>, <code>Grep</code>), answering with <code>add</code> operations. Slow, and
+        it runs once. Timeout is <code>EXPLORE_TIMEOUT_S</code>.</li>
+        <li><strong>Every later build: <code>code_pass</code>.</strong> No tools. It reads
+        <code>git ls-tree</code> / <code>git log</code> off <code>origin/&lt;default branch&gt;</code>
+        after a fetch, plus every entry with its id, and returns the few operations that bring the
+        entries in line with the code.</li>
+        <li><strong>Then <code>pr_pass</code></strong> over PRs merged in the window, writing only
+        <code>pitfalls</code>, <code>approved</code>, <code>rejected</code> and <code>lessons</code>,
+        each entry citing its PRs in <code>sources</code>.</li>
       </ul>
       <p>
         Fetching goes through one function, <code>github.fetch_refs</code>, and it tries twice.
@@ -656,24 +666,25 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
       </p>
 
       <p>
-        Both markdown halves are fed into the review prompt on every review, which is the whole
-        point: reviews get repo-specific over time.
+        <strong>Where entries are read from</strong> is <code>knowledge.load(repo_dir, ref)</code>.
+        Reviews pass the PR's base branch (<code>reviewer._base_ref</code>, refreshed by a fetch when
+        the network allows), so a PR that edits <code>.praline-kb/</code>, or a PR branch the user has
+        checked out, cannot change the knowledge it is judged against. Without a committed knowledge
+        base it falls back to the working tree, then to the legacy <code>.praline/repo.md</code> and
+        <code>pr_history.md</code>, split mechanically into entries in memory
+        (<code>_from_legacy</code>) until the next update writes them out. Updates always edit the
+        working tree and never commit: the user reviews <code>git diff -- .praline-kb/</code> and
+        commits it.
       </p>
       <p>
-        Updates are edit passes, not rewrites. The previous document is included in the
-        prompt with instructions to merge, and <code>_guard_against_erasure</code> refuses any
-        result shorter than half the previous version, keeping the old file instead.
-        A <code>.bak</code> copy is written before each save. If you touch this flow, preserve
-        both protections; silently losing accumulated knowledge is the worst failure
-        mode this module has.
-      </p>
-      <p>
-        Staleness is checked on the way into a review. <code>memory.last_updated_at</code> reads
-        the build timestamp (falling back to <code>repo.md</code>'s mtime for knowledge bases
-        built before that file existed), <code>merged_since_last_update</code> asks GitHub what
-        has merged since, and <code>cli._offer_update_for_new_prs</code> lists those PRs and
-        offers to refresh. A failure here prints a warning and gets out of the way; it must never
-        block the review the user actually asked for.
+        The local <code>.praline/</code> keeps what is one person's: <code>knowledge.md</code> and
+        <code>knowledge.html</code> (re-rendered for free by <code>memory.rerender_html</code>),
+        <code>knowledge_state.json</code>, the review log, the budget, the seen state.
+        <code>memory.last_updated_at</code> takes the later of that local timestamp and the newest
+        entry's <code>updated</code> date, so a teammate's update counts too.
+        <code>merged_since_last_update</code> asks GitHub what has merged since, and
+        <code>cli._offer_update_for_new_prs</code> offers to refresh. A failure there prints a warning
+        and gets out of the way; it must never block the review the user asked for.
       </p>
 
       <h2 id="module-map">The module map</h2>
@@ -714,6 +725,15 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
         not only in the metadata.
       </p>
       <p>
+        The server does not check GitHub access at start-up. Claude Code never restarts a server
+        that failed to start, so a check there would disable it for the whole session when someone
+        logs in after opening it. A tool call without a login fails instead, and
+        <code>_captured</code> re-raises every error as the SDK's <code>ToolError</code>, because
+        the SDK replaces any other exception's message with a generic one and the login
+        instructions would be lost. <code>github._token</code> forgets an empty answer from
+        <code>gh auth token</code>, so a login made later is picked up without a restart.
+      </p>
+      <p>
         Each tool resolves its repo the same way, through <code>_resolve</code>: the explicit
         <code>repo_dir</code> argument, else <code>PRALINE_REPO_DIR</code>, else the process's
         working directory, which is the repo you are in when Claude Code launches the server.
@@ -722,9 +742,10 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
       <ul>
         <li>
           <strong>Drafting and posting are separate tools.</strong> <code>review_pr_draft</code>
-          never writes to GitHub; it stashes the result in <code>_DRAFTS</code> and returns the
-          numbered draft. <code>post_review</code> posts the indices the user approved, out of that
-          stash rather than by re-running the review, which would come back subtly different. A
+          never writes to GitHub; it reviews and saves with <code>draft.create</code> and returns it
+          numbered. <code>post_review</code> posts the indices the user approved out of that saved
+          draft (<code>draft.post</code>) rather than by re-running the review, which would come back
+          subtly different, and refuses when the PR's head moved since. A
           model that reads "review this PR" as "review and post it" therefore cannot post anything.
         </li>
         <li>
@@ -735,6 +756,66 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
           If you add a tool, wrap it the same way.
         </li>
       </ul>
+
+      <h2 id="plugin">The Claude Code plugin</h2>
+      <p>
+        The repo root is also a Claude Code plugin: <code>.claude-plugin/plugin.json</code> (with the
+        MCP server registered inline as <code>uv run --project ${CLAUDE_PLUGIN_ROOT} --extra mcp
+        praline-mcp</code>), <code>.claude-plugin/marketplace.json</code> so
+        <code>/plugin install praline --marketplace ameroyer/PRaline</code> works, a hooks module, and
+        three skills. Running from the plugin root means the panels and the MCP server always run the
+        PRaline the plugin came with.
+      </p>
+      <p>
+        The hooks module, <code>hooks/register.tsx</code>, registers <code>/praline-prs</code> and
+        <code>/praline-knowledge</code> and draws one pane for each. The panes hold no logic: they run
+        <code>praline --dir &lt;session cwd&gt; data prs|comments N|knowledge</code> through
+        <code>$.process.run</code> and draw the JSON it prints (<code>panel.py</code> builds it). That
+        keeps one parser for knowledge files and one GitHub client, both in Python. A command
+        argument picks the target (<code>targetArgs</code>): a path becomes <code>--dir</code>, an
+        <code>owner/repo</code> becomes <code>--repo</code>. <code>data</code> is the one mode that
+        runs without a checkout: <code>panel.checkout_for</code> returns <code>None</code> when
+        <code>--dir</code> is not a checkout of <code>--repo</code>, and the views then skip local
+        state rather than match one repo's review log against another repo's PR numbers. A failure comes
+        back as <code>{"error": ...}</code> and the pane shows it. Pane state (<code>$.state</code>)
+        is declared in <code>types/index.d.ts</code>; bump an atom's <code>shape</code> tag when its
+        stored shape changes.
+      </p>
+      <p>
+        <strong>Only the approval step posts.</strong> A review runs one of two ways, picked by
+        the <code>independent</code> atom. Unticked, "Review with PRaline" and the knowledge panel's
+        "Update" call <code>$.prompt.submit</code>, so the work runs through a skill, the MCP tools
+        and the user's approval in the chat. Ticked, <code>draftIndependently</code> runs
+        <code>praline draft</code> through <code>$.process.spawn</code> (a review can outlast
+        <code>process.run</code>'s ten-minute cap), and the draft comes back into the card with a tick
+        box per comment. The one button that writes to GitHub is "Post N to GitHub" under such a
+        draft, and it posts exactly the ticked indices through <code>praline post</code>. That is the
+        approval loop, as in the CLI; keep any new posting path behind one.
+      </p>
+      <p>
+        The independent path deliberately is not a subagent. A subagent would read the PR's untrusted
+        text while holding this session's tools; <code>praline draft</code> runs the same isolated
+        <code>claude -p</code> turn as every other PRaline review (no tools, no settings sources, no
+        MCP servers).
+      </p>
+      <p>
+        <strong>Drafts live on disk</strong>, in <code>.praline/drafts/&lt;pr&gt;.json</code>
+        (<code>draft.py</code>), so the panel, the MCP server and the CLI share them: a draft made in
+        the chat shows in the card, and one made in the card can be posted from the chat.
+        <strong>Batch review</strong> is pane state only (<code>batch</code>): independent batches run
+        drafts one at a time in review order; a batch handed to the session is one prompt, and its
+        progress is counted from draft files newer than the batch's start.
+        <strong>Auto-refresh</strong> is <code>watchFiles</code> on a four-second
+        <code>$.clock.every</code>: it reads the modification times of the review log and the drafts
+        directory, local and free, and calls <code>praline data prs</code> only when they changed.
+        <code>loadPrs</code> records the stamp it already reflects, so the panel's own posts do not
+        cause a second refresh.
+      </p>
+      <p>
+        Verify with <code>claude plugin validate .</code> and <code>claude plugin test .</code>, which
+        mounts both panes on the terminal and desktop surfaces against stubbed <code>praline data</code>
+        output.
+      </p>
 
       <h2 id="claude">The Claude backend</h2>
       <p><code>claude_client.ask()</code> is the only place PRaline talks to a model. It runs:</p>
@@ -798,7 +879,7 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
       <h2 id="security">Secrets and data flow</h2>
       <p>
         The knowledge base is the one place where reading and publishing meet. Whatever lands in
-        <code>repo.md</code> is fed back into every later review prompt, can be posted to GitHub as
+        <code>.praline-kb/</code> is fed back into every later review prompt, is committed to the repo, can be posted to GitHub as
         part of a comment, and may be published as an artifact. So the scan is constrained on two
         levels, and both matter:
       </p>
@@ -858,12 +939,12 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
         <li><strong>No tools beyond read-only, and never unscoped.</strong> A tool-enabled call names its directory through <code>readable</code> and gets nothing else. A write or shell tool would break the "never touches code" promise outright, and an unscoped read tool hands a prompt-injected PR the whole filesystem.</li>
         <li><strong>Credentials never reach a subprocess or a log line.</strong> Tokens are read from the environment at the point of use, sent only to their own API host, and stripped from the <code>claude</code> child environment. Nothing writes one to disk, and no error message may interpolate one.</li>
         <li><strong>Slack only ever sends, and only to people.</strong> The four methods called are <code>auth.test</code>, a user lookup, <code>conversations.open</code> and <code>chat.postMessage</code> to a DM or group DM. No channels, no history reads, and a Slack failure never rolls back or blocks a review.</li>
-        <li><strong>Nothing posts from the MCP server without a second call.</strong> <code>review_pr_draft</code> drafts and returns; <code>post_review</code> publishes what the user picked. Any new tool that writes to GitHub stays separate from the tool that produces the content, for the same reason the interactive loop exists.</li>
-        <li><strong>Every review is grounded in the accumulated knowledge.</strong> <code>reviewer._build_review_prompt</code> is the single place that appends <code>repo.md</code>, <code>pr_history.md</code> and the review log, and every review path goes through it, including huge-PR explore mode, depth 3, and the MCP tool. A new path that assembles a prompt some other way silently loses the repo-specific half of the review. The module map is deliberately not in there; it is for the HTML page.</li>
+        <li><strong>Nothing posts without a second, explicit step.</strong> <code>review_pr_draft</code> and <code>praline draft</code> draft and save; <code>post_review</code>, <code>praline post</code> and the panel's "Post N" button publish the indices the user picked, and refuse a draft whose PR moved on. Any new tool that writes to GitHub stays separate from the tool that produces the content, for the same reason the interactive loop exists.</li>
+        <li><strong>Every review is grounded in the accumulated knowledge.</strong> <code>reviewer._build_review_prompt</code> is the single place that appends the repo review rules, the knowledge base (from the base branch) and the review log, and every review path goes through it, including huge-PR explore mode, depth 3, and the MCP tool. A new path that assembles a prompt some other way silently loses the repo-specific half of the review. The module map is deliberately not in there; it is for the HTML page.</li>
         <li><strong>The rendered knowledge base never carries live markup.</strong>
         <code>render._NoRawHtml</code> deregisters Markdown's <code>html_block</code> preprocessor
-        and <code>html</code> inline pattern, so raw HTML in <code>repo.md</code> or
-        <code>pr_history.md</code> becomes visible text. Both files are model output over content
+        and <code>html</code> inline pattern, so raw HTML in a knowledge entry becomes visible text.
+        Entries are model output over content
         that includes attacker-controlled PR titles and bodies, and the page they produce is opened
         over <code>file://</code> and published as an artifact. Do not "fix" this by escaping the
         HTML stash instead: <code>fenced_code</code> shares that stash, and every code block in the
@@ -880,6 +961,8 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
         Slack reads <code>&lt;...&gt;</code> as markup, so an unescaped PR title can forge a link or
         ping the room. The <code>&lt;url|label&gt;</code> syntax this module builds is applied after
         escaping, never to it.</li>
+        <li><strong>What a review is judged by comes from the base branch.</strong> The knowledge base and the <code>REVIEW.md</code>-style rules are read at the PR's base ref, never from the PR or the working tree when a committed version exists. Do not add a review input the PR author can edit.</li>
+        <li><strong>Every posted comment is signed.</strong> <code>post_accepted_comments</code> runs each body through <code>verdict.sign</code>, and the panel and the conversation formatting recognise PRaline's comments by <code>verdict.MARKER</code>. A new posting path must sign too.</li>
         <li><strong>Unattended modes stay capped and non-draft.</strong> Monitor mode gets a token budget whether or not one was asked for, and drafts never qualify for an automatic review. Both are what makes leaving it running defensible.</li>
         <li><strong>The review reply is JSON with a fixed schema.</strong> The schema lives in <code>prompts.DEFAULT_REVIEW_PROMPT</code> and its consumers are <code>run_approval_loop</code> and <code>post_accepted_comments</code>. Change all of them together, and remember users can supply custom prompt files that must still produce the same schema.</li>
       </ul>
@@ -894,8 +977,11 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
         <tr><td>Add a GitHub operation</td><td><code>github.py</code>, respecting the ALLOWED list. Return plain data (dataclasses or dicts); rendering belongs to callers.</td></tr>
         <tr><td>Change what a review sees</td><td><code>reviewer.review_pr</code> and <code>_format_existing_conversation</code> for the user message, <code>_build_review_prompt</code> for the system side.</td></tr>
         <tr><td>Change the approval UX</td><td><code>reviewer.run_approval_loop</code>, <code>_display_comment</code>, <code>_prompt_action</code>.</td></tr>
-        <tr><td>Change knowledge-base content</td><td><code>prompts.INIT_CODEBASE_PROMPT</code> (first build), <code>INIT_REPO_PROMPT</code> (updates) or <code>INIT_PR_HISTORY_PROMPT</code>; the surrounding pipeline is <code>memory.py</code>.</td></tr>
-        <tr><td>Change how the knowledge base reads</td><td><code>prompts.KB_STYLE</code>. It is appended to all three knowledge-base prompts, so the rules stay in one place.</td></tr>
+        <tr><td>Change knowledge-base content</td><td><code>prompts.INIT_CODEBASE_PROMPT</code> (first build), <code>INIT_REPO_PROMPT</code> (updates) or <code>INIT_PR_HISTORY_PROMPT</code>; the passes are in <code>memory.py</code>, the entries and their validation in <code>knowledge.py</code>.</td></tr>
+        <tr><td>Add a knowledge section</td><td><code>knowledge.SECTIONS</code>, plus <code>CODE_SECTIONS</code> or <code>PR_SECTIONS</code> for which pass may write it, and the prompt that should fill it.</td></tr>
+        <tr><td>Change a panel</td><td><code>panel.py</code> for what data it gets, <code>hooks/register.tsx</code> for how it draws, <code>types/index.d.ts</code> for the shape between them. Run <code>claude plugin test .</code>.</td></tr>
+        <tr><td>Change what the verifier drops</td><td><code>prompts.VERIFY_PROMPT</code>, and <code>hardness.VERIFY_FROM</code> for which depths run it.</td></tr>
+        <tr><td>Change how the knowledge base reads</td><td><code>prompts.KB_STYLE</code>. It is appended to all three knowledge-base prompts, with <code>KB_OPS_FORMAT</code>, so the rules stay in one place.</td></tr>
         <tr><td>Restyle the knowledge-base page</td><td><code>praline/templates/knowledge.html</code> for the shell and the map's JavaScript, <code>render.py</code> for the fragments Python builds.</td></tr>
         <tr><td>Add or change a review depth</td><td><code>hardness.LEVELS</code>, and nothing else. The CLI help, the menu, the MCP tool description and <code>clamp()</code> all read the dict.</td></tr>
         <tr><td>Change what the module map shows</td><td><code>prompts.ARCH_GRAPH_PROMPT</code> for what Claude is asked, <code>graph.normalize</code> for what survives, the template's script for how it draws.</td></tr>
@@ -918,10 +1004,9 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
         <li><strong>Resolving review threads is GraphQL-only.</strong> GitHub's REST API cannot mark a conversation resolved, so <code>github.py</code> carries two small GraphQL calls (<code>find_review_thread_id</code>, <code>resolve_review_thread</code>). Everything else is REST.</li>
         <li><strong><code>reply_to_id</code> must be the thread's root comment.</strong> Replying to a reply detaches the comment from its thread. The prompt instructs the model accordingly; keep that instruction if you rewrite it.</li>
         <li><strong><code>get_merged_prs</code> paginates by <code>updated</code>, not <code>merged_at</code>.</strong> The early-exit condition is deliberately conservative (a whole page must be older than the cutoff) and there is a hard cap of 10 pages. Easy to break if you "simplify" it.</li>
-        <li><strong>Claude sometimes wraps JSON in code fences.</strong> <code>reviewer._extract_json</code> tries the raw text, then a fenced block, then the outermost <code>{...}</code>, and keeps the first that parses. Removing this "redundant" code will produce intermittent parse failures.</li>
-        <li><strong>The same goes for prose around a document.</strong> <code>memory._strip_preamble</code> drops anything before the first markdown heading, because a scan that used tools sometimes opens with a sentence about what it read. The prompts forbid it; the strip is the backstop.</li>
+        <li><strong>Claude sometimes wraps JSON in code fences.</strong> <code>claude_client.extract_json</code> tries the raw text, then a fenced block, then the outermost <code>{...}</code>, and keeps the first that parses. Removing this "redundant" code will produce intermittent parse failures.</li>
         <li><strong>The HTML template uses <code>safe_substitute</code>, not <code>substitute</code>.</strong> It contains literal <code>$</code> characters in its prose, which <code>substitute</code> would reject as bad placeholders. Keep the placeholders (<code>$title</code>, <code>$repo</code>, <code>$toc</code>, <code>$body</code>) distinctive if you edit it.</li>
-        <li><strong>The knowledge files live in the reviewed repo.</strong> Consider suggesting <code>.praline/</code> for that repo's <code>.gitignore</code>; PRaline itself never commits anything, so it cannot do this for the user.</li>
+        <li><strong>Two directories live in the reviewed repo.</strong> <code>.praline-kb/</code> is shared and should be committed; <code>.praline/</code> is local and should be gitignored. PRaline never commits anything, so it can only say so.</li>
         <li><strong><code>get_repo_structure</code> / <code>get_recent_commits</code> take an explicit ref.</strong> They read <code>git ls-tree</code> / <code>git log &lt;ref&gt;</code>, not the working tree or <code>HEAD</code>. Callers outside <code>build_repo_knowledge</code> must still pass a ref (e.g. <code>"HEAD"</code>) if they want the local checkout.</li>
         <li><strong>Subparser defaults must be <code>SUPPRESS</code>.</strong> <code>_add_common_args</code> is called on the top-level parser and on every subparser so <code>--dir</code> works on either side of the subcommand. argparse applies a subparser's defaults <em>after</em> the top-level parse, so a real default on the subparser silently overwrites what the user passed before the subcommand, which is why <code>_add_common_args(..., subcommand=True)</code> swaps every default for <code>argparse.SUPPRESS</code>. Add a new shared flag through that function, never directly to a subparser.</li>
         <li><strong>Comment lists are cached per run.</strong> <code>github._COMMENT_CACHE</code> makes the three readers of a PR's comments (status line, prompt conversation, reply lookup) cost one fetch each instead of three. Every posting function calls <code>forget_pr_comments</code>; if you add another write path, call it too or the next read will be stale.</li>
