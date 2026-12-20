@@ -497,7 +497,7 @@ The repo is also a Claude Code plugin. One install gives you two panels, three s
 claude plugin install praline --marketplace ameroyer/PRaline
 ```
 
-Or type `/plugin install praline --marketplace ameroyer/PRaline` in a running session, then `/reload-plugins`. While the repo is private, this needs read access to it through `gh auth login` or your SSH key. The plugin runs PRaline with `uv run --project <the plugin>`, so it needs [`uv`](https://docs.astral.sh/uv/) and GitHub access (`gh auth login` is enough). It loads without a GitHub login too: its tools then answer with how to log in, and work once you have. Working on PRaline itself? Load your clone instead: `claude --plugin-dir ~/src/praline`.
+Or type `/plugin install praline --marketplace ameroyer/PRaline` in a running session, then `/reload-plugins`. The plugin runs PRaline with `uv run --project <the plugin>`, so it needs [`uv`](https://docs.astral.sh/uv/) and GitHub access (`gh auth login` is enough). It loads without a GitHub login too: its tools then answer with how to log in, and work once you have. Working on PRaline itself? Load your clone instead: `claude --plugin-dir ~/src/praline`.
 
 **`/praline-prs`** opens the pull request panel for the repo the session is in. Each open PR is a card: its title (a link to GitHub), author, freshness and stack, the first paragraph of its description, and PRaline's last verdict on it, flagged when commits landed since. Each card has:
 
