@@ -11,6 +11,7 @@ const row = (number: number, title: string, extra: object = {}) => ({
   draft: false,
   state: 'new',
   updated_at: '2026-11-30T10:00:00Z',
+  created_at: '2026-11-28T10:00:00Z',
   stacked_on: null,
   blurb: `${title}, described.`,
   praline: null,
@@ -134,6 +135,15 @@ test('the PR pane lists PRs, expands comments, and hands a review to this sessio
     await ui.press({ key: 'review-12' })
     expect(submitted).toHaveLength(surface === 'terminal' ? 0 : 1)
     await ui.press({ key: 'now-12' })
+
+    // Until its draft lands, the PR shows the request instead of a Review button.
+    expect(await ui.find({ type: 'Text', text: /Review requested in this chat/ })).toBeTruthy()
+    await ui.press({ key: 'review-12' }).then(
+      () => expect('a second request').toBe('impossible'),
+      () => undefined,
+    )
+    await ui.press({ key: 'forget-12' })
+    expect(await ui.find({ type: 'Text', text: /Review requested/ })).toBeFalsy()
     await ui.unmount()
   }
   expect(submitted).toHaveLength(2)
@@ -241,6 +251,7 @@ test('a batch handed to this session shows progress as drafts land, then refresh
   expect(submitted[0]).toContain('one at a time: #12')
   expect(submitted[0]).toContain('#13')
   expect(await ui.find({ type: 'Text', text: '0 of 2 drafted' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /Review requested in this chat/ })).toBeTruthy()
 
   landed = [entry('12.json')]
   await clock.advance(4_000)
@@ -251,6 +262,7 @@ test('a batch handed to this session shows progress as drafts land, then refresh
   landed = [...landed, entry('13.json')]
   await clock.advance(4_000)
   expect(await ui.find({ type: 'Text', text: /drafted$/ })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /Review requested/ })).toBeFalsy()
   expect(refreshes()).toBe(before + 1)
 
   // A post from anywhere else rewrites the review log: one refresh, then quiet.
@@ -259,6 +271,32 @@ test('a batch handed to this session shows progress as drafts land, then refresh
   expect(refreshes()).toBe(before + 2)
   await clock.advance(4_000)
   expect(refreshes()).toBe(before + 2)
+  await ui.unmount()
+})
+
+test('the list hides draft PRs and sorts by the chosen order', async ($, on) => {
+  const MIXED = {
+    ...PRS,
+    prs: [
+      row(30, 'Old but busy', { created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-25T00:00:00Z' }),
+      row(31, 'New and quiet', { created_at: '2026-11-20T00:00:00Z', updated_at: '2026-11-21T00:00:00Z' }),
+      row(32, 'Work in progress', { draft: true, updated_at: '2026-11-29T00:00:00Z' }),
+    ],
+  }
+  engine(on, { prs: MIXED })
+  const ui = await $.ui.mount(pane('praline-prs', 'desktop'))
+  await ui.press({ key: 'refresh' })
+  const order = async () => {
+    const tree = JSON.stringify(await ui.drawn())
+    return [30, 31, 32].filter(n => tree.includes(`#${n} `)).sort((a, b) => tree.indexOf(`#${a} `) - tree.indexOf(`#${b} `))
+  }
+
+  expect(await order()).toEqual([30, 31])
+  await ui.select({ key: 'sort', value: 'newest' })
+  expect(await order()).toEqual([31, 30])
+  await ui.press({ key: 'drafts' })
+  await ui.select({ key: 'sort', value: 'updated' })
+  expect(await order()).toEqual([32, 30, 31])
   await ui.unmount()
 })
 

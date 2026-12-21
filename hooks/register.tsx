@@ -11,6 +11,7 @@ import type {
   PrRow,
   PrsData,
   ReviewDraft,
+  SortOrder,
 } from '../types'
 
 // Two panes over `praline data <view>`: the open PRs of a repo, and its shared
@@ -78,9 +79,27 @@ const batch = atom(
   { shape: 'b-1' },
 )
 
+// How the PR list is ordered, and whether draft PRs are listed at all.
+const sortBy = atom({ plugin: 'praline', key: 'sortBy' } as const, 'updated' as SortOrder, {
+  shape: 'sort-1',
+})
+const showDrafts = atom({ plugin: 'praline', key: 'showDrafts' } as const, false, {
+  shape: 'd-1',
+})
+
+const SORTS: { value: SortOrder; label: string }[] = [
+  { value: 'updated', label: 'Recently updated' },
+  { value: 'newest', label: 'Newest first' },
+  { value: 'oldest', label: 'Oldest first' },
+  { value: 'review', label: 'Review order (stacks bottom-up)' },
+]
+
 const MODELS = ['sonnet', 'opus', 'haiku'] as const
 const DEFAULT_MODEL = 'sonnet'
 const POLL_MS = 4_000
+// A review handed to the chat that has saved no draft by then is forgotten,
+// so a request that went nowhere does not block the button for good.
+const REQUEST_TIMEOUT_MS = 30 * 60_000
 
 type Engine = EngineInterface
 
@@ -251,12 +270,18 @@ async function reviewNow($: Engine, pr: PrRow): Promise<void> {
   await update($, asking, () => 0)
   if (await read($, independent)) return draftIndependently($, pr.number)
   const data = (await read($, prs)).data!
+  await setJob($, pr.number, { status: 'requested', since: Date.now() })
   await $.prompt.submit({ text: sessionPrompt(data, [pr], await read($, models)) })
+}
+
+function busy(job: Job | undefined): boolean {
+  return !!job && job.status !== 'error'
 }
 
 // The Review button: in batch mode it toggles the PR in or out of the batch;
 // otherwise it asks whether to review now or start a batch.
 async function pressReview($: Engine, pr: number): Promise<void> {
+  if (busy((await read($, jobs))[pr])) return
   if ((await read($, batch)).active) {
     await update($, batch, b => ({
       ...b,
@@ -286,6 +311,7 @@ async function runBatch($: Engine): Promise<void> {
       selected: chosen.map(pr => pr.number),
       run: { mode: 'session' as const, total: chosen.length, done: 0, startedAt: started },
     }))
+    for (const pr of chosen) await setJob($, pr.number, { status: 'requested', since: started })
     await $.prompt.submit({ text: sessionPrompt(data, chosen, await read($, models)) })
     return
   }
@@ -372,6 +398,19 @@ async function watchFiles($: Engine): Promise<void> {
     )
   }
 
+  // A review handed to the chat is done once its draft lands (every review
+  // there saves one before anything is posted), or forgotten after a while.
+  await update($, jobs, all => {
+    const next = { ...all }
+    for (const [pr, job] of Object.entries(all)) {
+      if (job.status !== 'requested') continue
+      const since = job.since ?? 0
+      const drafted = drafts.some(([n, t]) => n === Number(pr) && t >= since)
+      if (drafted || Date.now() - since > REQUEST_TIMEOUT_MS) delete next[pr]
+    }
+    return next
+  })
+
   if (lastStamp !== undefined && stamp !== lastStamp) await loadPrs($)
   lastStamp = stamp
 }
@@ -385,6 +424,16 @@ function ago(iso: string | null | undefined): string {
   const hours = Math.round(minutes / 60)
   if (hours < 48) return `${hours}h ago`
   return `${Math.round(hours / 24)}d ago`
+}
+
+// ISO timestamps sort as strings. `review` keeps PRaline's own order.
+function sortRows(rows: PrRow[], order: SortOrder): PrRow[] {
+  const by = (key: 'updated_at' | 'created_at', dir: 1 | -1) =>
+    [...rows].sort((a, b) => dir * (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0))
+  if (order === 'updated') return by('updated_at', -1)
+  if (order === 'newest') return by('created_at', -1)
+  if (order === 'oldest') return by('created_at', 1)
+  return rows
 }
 
 function matches(entry: KbEntry, query: string): boolean {
@@ -416,7 +465,7 @@ export const register: Register = on => {
     const { target, pr } = splitFocus(e.args)
     await update($, prsTarget, () => target)
     await update($, focus, () => pr)
-    await $.ui.open({ id: PRS_PANE, title: 'Pull requests' })
+    await $.ui.open({ id: PRS_PANE, title: 'Praline' })
     void loadPrs($)
     return { text: 'Opened the pull request panel.' }
   })
@@ -441,12 +490,16 @@ export const register: Register = on => {
     const ticked = await read($, picks)
     const askingPr = await read($, asking)
     const current = await read($, batch)
+    const order = await read($, sortBy)
+    const withDrafts = await read($, showDrafts)
     const wanted = await read($, focus)
-    const listed = view.data?.prs ?? []
-    // The PR the pane was opened on comes first.
-    const rows = wanted ? [...listed.filter(r => r.number === wanted), ...listed.filter(r => r.number !== wanted)] : listed
-    const isMissing = !!wanted && view.status === 'ready' && !listed.some(r => r.number === wanted)
+    const rows = view.data?.prs ?? []
+    const isMissing = !!wanted && view.status === 'ready' && !rows.some(r => r.number === wanted)
     const checkout = view.data?.checkout
+    const draftCount = rows.filter(r => r.draft).length
+    // The PR the pane was opened on comes first, whatever the order, and shows even if drafts are hidden.
+    const sorted = sortRows(withDrafts ? rows : rows.filter(r => !r.draft || r.number === wanted), order)
+    const listed = wanted ? [...sorted.filter(r => r.number === wanted), ...sorted.filter(r => r.number !== wanted)] : sorted
 
     if (e.props.placement === 'widget') {
       const fresh = rows.filter(r => r.state !== 'seen').length
@@ -489,6 +542,16 @@ export const register: Register = on => {
             {isIndependent ? '☑' : '☐'} Independent review{' '}
             <Text dimColor>{isIndependent ? '(drafts come back here)' : '(in this chat)'}</Text>
           </Button>
+          <Button key="drafts" plain onPress={() => update($, showDrafts, v => !v)}>
+            {withDrafts ? '☑' : '☐'} Show draft PRs <Text dimColor>({String(draftCount)})</Text>
+          </Button>
+          <Select
+            key="sort"
+            label="Sort"
+            options={SORTS}
+            value={order}
+            onSelect={value => void update($, sortBy, () => value as SortOrder)}
+          />
           {current.active && current.selected.length > 0 && !current.run && (
             <Button key="batch-run" variant="primary" onPress={() => runBatch($)}>
               Batch review <Text dimColor>{String(current.selected.length)}</Text>
@@ -534,8 +597,11 @@ export const register: Register = on => {
         {view.status === 'ready' && rows.length === 0 && (
           <Text color="success">No open pull requests. Enjoy the quiet.</Text>
         )}
+        {view.status === 'ready' && rows.length > 0 && listed.length === 0 && (
+          <Text dimColor>Only draft PRs are open. Tick Show draft PRs to list them.</Text>
+        )}
 
-        {rows.map(pr => {
+        {listed.map(pr => {
           const isOpen = open.includes(pr.number)
           const thread = threads[pr.number]
           const job = running[pr.number]
@@ -582,12 +648,25 @@ export const register: Register = on => {
               </Text>
 
               <Box flexDirection="row" flexWrap="wrap" gap={1} marginTop={1} alignItems="center">
-                <Button
-                  key={`review-${pr.number}`}
-                  label={reviewLabel}
-                  variant={inBatch ? 'secondary' : 'primary'}
-                  onPress={() => pressReview($, pr.number)}
-                />
+                {busy(job) ? (
+                  <Text color="suggestion">
+                    {job!.status === 'requested'
+                      ? `⏳ Review requested in this chat ${ago(new Date(job!.since ?? Date.now()).toISOString())}`
+                      : job!.status === 'posting'
+                        ? '⏳ Posting'
+                        : '⏳ Reviewing'}
+                  </Text>
+                ) : (
+                  <Button
+                    key={`review-${pr.number}`}
+                    label={reviewLabel}
+                    variant={inBatch ? 'secondary' : 'primary'}
+                    onPress={() => pressReview($, pr.number)}
+                  />
+                )}
+                {job?.status === 'requested' && (
+                  <Button key={`forget-${pr.number}`} label="Forget" onPress={() => setJob($, pr.number, undefined)} />
+                )}
                 <Select
                   key={`model-${pr.number}`}
                   label="Model"
