@@ -1,6 +1,6 @@
 {
   "name": "praline",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "PRaline inside Claude Code: an open-PR panel, a knowledge-base panel, review skills, and the PRaline MCP server.",
   "author": {
     "name": "ameroyer"

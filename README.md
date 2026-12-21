@@ -529,6 +529,8 @@ Both commands take an optional target, so a panel can show a repo other than the
 /praline-prs                    the session's repo
 /praline-prs ~/src/other-repo   another checkout (a path starts with /, ~ or .)
 /praline-prs cli/cli           any repo you can read on GitHub, no clone needed
+/praline-prs cli/cli#12        the same, opened on PR 12: its card comes first, with its thread
+/praline-prs #12               PR 12 of the session's repo
 /praline-knowledge ~/src/other-repo
 ```
 
