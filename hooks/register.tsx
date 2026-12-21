@@ -52,6 +52,9 @@ const kbOpen = atom({ plugin: 'praline', key: 'kbOpen' } as const, [] as string[
 // argument its command was given.
 const prsTarget = atom({ plugin: 'praline', key: 'prsTarget' } as const, '', { shape: 't-1' })
 const kbTarget = atom({ plugin: 'praline', key: 'kbTarget' } as const, '', { shape: 't-1' })
+// The PR the pane was opened on (`/praline-prs owner/repo#12`), 0 for none: it
+// is listed first and expanded, since a pane cannot be scrolled to a card.
+const focus = atom({ plugin: 'praline', key: 'focus' } as const, 0, { shape: 'f-1' })
 
 // How "Review with PRaline" runs: false hands it to this Claude session, true
 // runs PRaline's own isolated review and brings the draft back into the pane.
@@ -101,6 +104,13 @@ const REQUEST_TIMEOUT_MS = 30 * 60_000
 type Engine = EngineInterface
 
 const TARGET_HINT = '[path | owner/repo]'
+const PRS_HINT = '[path | owner/repo][#PR]'
+
+// `cli/cli#12`, `~/src/other#12` or `#12` alone: the target, and the PR to open on.
+export function splitFocus(args: string): { target: string; pr: number } {
+  const found = /^(.*?)#(\d+)$/.exec(args.trim())
+  return found ? { target: found[1]!.trim(), pr: Number(found[2]) } : { target: args.trim(), pr: 0 }
+}
 // A path must start with /, ~ or . so that `owner/repo` is never read as one.
 const SLUG = /^[\w.-]+\/[\w.-]+$/
 
@@ -168,6 +178,9 @@ async function loadPrs($: Engine): Promise<void> {
     // What this refresh already reflects, so the file watcher does not refresh
     // again for the same post or draft.
     lastStamp = data.checkout ? (await filesStamp($, data.checkout)).stamp : undefined
+    // The PR the pane was opened on shows its thread straight away.
+    const wanted = await read($, focus)
+    if (wanted && data.prs.some(pr => pr.number === wanted)) await toggleComments($, wanted)
   } catch (err) {
     await update($, prs, v => ({ ...v, status: 'error' as const, error: message(err) }))
   }
@@ -434,8 +447,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'praline-prs',
-      description: 'Show the open pull requests of this repo, or of a path or owner/repo',
-      argumentHint: TARGET_HINT,
+      description: 'Show the open pull requests of this repo, or of a path or owner/repo; add #N to open on one PR',
+      argumentHint: PRS_HINT,
     })
     await $.command.register({
       name: 'praline-knowledge',
@@ -449,7 +462,9 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'praline-prs' }, async ($, e) => {
-    await update($, prsTarget, () => e.args.trim())
+    const { target, pr } = splitFocus(e.args)
+    await update($, prsTarget, () => target)
+    await update($, focus, () => pr)
     await $.ui.open({ id: PRS_PANE, title: 'Praline' })
     void loadPrs($)
     return { text: 'Opened the pull request panel.' }
@@ -477,10 +492,14 @@ export const register: Register = on => {
     const current = await read($, batch)
     const order = await read($, sortBy)
     const withDrafts = await read($, showDrafts)
+    const wanted = await read($, focus)
     const rows = view.data?.prs ?? []
+    const isMissing = !!wanted && view.status === 'ready' && !rows.some(r => r.number === wanted)
     const checkout = view.data?.checkout
     const draftCount = rows.filter(r => r.draft).length
-    const listed = sortRows(withDrafts ? rows : rows.filter(r => !r.draft), order)
+    // The PR the pane was opened on comes first, whatever the order, and shows even if drafts are hidden.
+    const sorted = sortRows(withDrafts ? rows : rows.filter(r => !r.draft || r.number === wanted), order)
+    const listed = wanted ? [...sorted.filter(r => r.number === wanted), ...sorted.filter(r => r.number !== wanted)] : sorted
 
     if (e.props.placement === 'widget') {
       const fresh = rows.filter(r => r.state !== 'seen').length
@@ -574,6 +593,7 @@ export const register: Register = on => {
 
         {view.status === 'error' && <Text color="error">Could not list PRs: {view.error}</Text>}
         {view.status === 'idle' && <Text dimColor>Press Refresh to load the open PRs.</Text>}
+        {isMissing && <Text color="warning">PR #{wanted} is not open in this repo. These are the open ones.</Text>}
         {view.status === 'ready' && rows.length === 0 && (
           <Text color="success">No open pull requests. Enjoy the quiet.</Text>
         )}

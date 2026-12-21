@@ -112,6 +112,7 @@ declare module 'claude-code' {
       kbQuery: Shaped<string>
       kbOpen: Shaped<string[]>
       prsTarget: Shaped<string>
+      focus: Shaped<number>
       kbTarget: Shaped<string>
       independent: Shaped<boolean>
       models: Shaped<Record<string, string>>
