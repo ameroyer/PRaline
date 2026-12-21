@@ -499,11 +499,13 @@ claude plugin install praline --marketplace ameroyer/PRaline
 
 Or type `/plugin install praline --marketplace ameroyer/PRaline` in a running session, then `/reload-plugins`. The plugin runs PRaline with `uv run --project <the plugin>`, so it needs [`uv`](https://docs.astral.sh/uv/) and GitHub access (`gh auth login` is enough). It loads without a GitHub login too: its tools then answer with how to log in, and work once you have. Working on PRaline itself? Load your clone instead: `claude --plugin-dir ~/src/praline`.
 
-**`/praline-prs`** opens the pull request panel for the repo the session is in. Each open PR is a card: its title (a link to GitHub), author, freshness and stack, the first paragraph of its description, and PRaline's last verdict on it, flagged when commits landed since. Each card has:
+**`/praline-prs`** opens the **Praline** panel on the open pull requests of the repo the session is in. The list is sorted by most recent update; a **Sort** menu switches to newest first, oldest first, or review order (stacks bottom-up). Draft PRs are hidden until you tick **Show draft PRs**. Each open PR is a card: its title (a link to GitHub), author, freshness and stack, the first paragraph of its description, and PRaline's last verdict on it, flagged when commits landed since. Each card has:
 
 - **Review with PRaline**, which asks first: *Review now*, or *Add to batch* (see below).
 - A **Model** menu (sonnet, opus, haiku), per PR.
 - **Comments**, which expands the PR's conversation, with PRaline's comments boxed and labelled 🍫 PRaline and everyone else's by their handle, each linking to GitHub.
+
+While a review of a PR is under way, its card shows that in place of the **Review** button, so the same PR cannot be requested twice. A review handed to the chat counts as done once its draft is saved; **Forget** clears a request that went nowhere, and the panel forgets one by itself after 30 minutes.
 
 **Where the review runs** is the **Independent review** tick box at the top:
 

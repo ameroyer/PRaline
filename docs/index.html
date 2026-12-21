@@ -812,6 +812,18 @@ uv run praline --dir ~/src/some-test-repo --model sonnet</code></pre>
         cause a second refresh.
       </p>
       <p>
+        <strong>A review in progress</strong> is a <code>jobs</code> entry per PR:
+        <code>drafting</code> and <code>posting</code> while the pane runs PRaline itself, and
+        <code>requested</code> (with its start time) once a review is handed to the chat. The card
+        draws the job instead of the Review button, which has no disabled state, and
+        <code>pressReview</code> ignores a busy PR as well. <code>watchFiles</code> clears a
+        <code>requested</code> job when that PR's draft file is newer than the request, since every
+        review in the chat saves its draft before anything is posted, or after
+        <code>REQUEST_TIMEOUT_MS</code>. <strong>Sorting and the draft filter</strong>
+        (<code>sortBy</code>, <code>showDrafts</code>, <code>sortRows</code>) only change what the
+        pane draws; a batch still runs in PRaline's review order.
+      </p>
+      <p>
         Verify with <code>claude plugin validate .</code> and <code>claude plugin test .</code>, which
         mounts both panes on the terminal and desktop surfaces against stubbed <code>praline data</code>
         output.
