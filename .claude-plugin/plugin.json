@@ -5,7 +5,7 @@
   "author": {
     "name": "ameroyer"
   },
-  "icon": "./praline_logo.png",
+  "icon": "./praline_icon.png",
   "types": "./types/index.d.ts",
   "network": {
     "hosts": [

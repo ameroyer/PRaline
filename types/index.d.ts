@@ -11,6 +11,7 @@ export type PrRow = {
   draft: boolean
   state: 'new' | 'updated' | 'seen'
   updated_at: string
+  created_at: string
   stacked_on: number | null
   blurb: string
   praline: { verdict: string; reviewed_at: string; behind: boolean } | null
@@ -40,7 +41,10 @@ export type DraftItem = {
 }
 
 // A review the panel itself is running or posting, per PR.
-export type Job = { status: 'drafting' | 'posting' | 'error'; error?: string }
+// `requested`: handed to the chat at `since` (ms), waiting for its draft.
+export type Job = { status: 'drafting' | 'posting' | 'requested' | 'error'; error?: string; since?: number }
+
+export type SortOrder = 'updated' | 'newest' | 'oldest' | 'review'
 
 // Batch selection: `active` while picking PRs; `run` while the batch reviews.
 export type BatchRun = {
@@ -115,6 +119,8 @@ declare module 'claude-code' {
       picks: Shaped<Record<string, number[]>>
       asking: Shaped<number>
       batch: Shaped<Batch>
+      sortBy: Shaped<SortOrder>
+      showDrafts: Shaped<boolean>
     }
   }
 }

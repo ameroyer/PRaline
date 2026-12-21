@@ -91,6 +91,7 @@ def pr_rows(checkout: Path | None, repo: str) -> list[dict]:
                 "draft": pr.draft,
                 "state": change.status,
                 "updated_at": pr.updated_at,
+                "created_at": pr.created_at,
                 "stacked_on": change.parent,
                 "blurb": blurb(pr.body),
                 "praline": review
