@@ -13,6 +13,7 @@ import type {
   ReviewDraft,
   SortOrder,
 } from '../types'
+import { LOGO_SIZE, logoRgba, logoSvg, type Mood } from './logo'
 
 // Two panes over `praline data <view>`: the open PRs of a repo, and its shared
 // knowledge base. Each pane shows the session's repo unless its command was
@@ -429,6 +430,16 @@ function matches(entry: KbEntry, query: string): boolean {
 }
 
 const STATE_CHIP: Record<PrRow['state'], string> = { new: 'new', updated: 'updated', seen: '' }
+// A stack chip ("on #12") falls back to the selection colour.
+const CHIP_COLOR: Record<string, string> = { draft: 'warning', new: 'claude', updated: 'claude' }
+
+// Green for ready, amber for small fixes, red only for real trouble.
+function verdictColor(verdict: string): string {
+  if (verdict.includes('Ready')) return 'success'
+  if (verdict.includes('minor')) return 'warning'
+  if (verdict.includes('progress')) return 'error'
+  return 'subtle'
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -495,17 +506,64 @@ export const register: Register = on => {
       )
     }
 
+    // The mascot and its one-line mood: awake when something needs you, asleep
+    // when all is quiet. An SVG on the desktop, an image in the terminal (drawn
+    // as its alt text where the terminal cannot show pictures).
+    const fresh = rows.filter(r => r.state !== 'seen' && (withDrafts || !r.draft)).length
+    const waiting = rows.filter(r => r.review_draft).length
+    const working = current.run || Object.values(running).some(busy)
+    const mood: Mood = view.status === 'ready' && !fresh && !waiting && !working ? 'asleep' : 'awake'
+    const moodLine =
+      view.status === 'loading'
+        ? 'Unwrapping the PRs…'
+        : view.status === 'error'
+          ? 'Oh no, a sticky wrapper.'
+          : working
+            ? 'Busy tasting a review…'
+            : waiting
+              ? `${waiting} draft${waiting === 1 ? '' : 's'} waiting for your approval`
+              : fresh
+                ? `${fresh} fresh praline${fresh === 1 ? '' : 's'} to taste`
+                : view.status === 'ready'
+                  ? 'All quiet in the cocoa jar.'
+                  : 'Press Refresh to peek inside.'
+    const mascot =
+      e.surface === 'desktop'
+        ? (() => {
+            const { Svg } = $.ui.resolve(e)
+            return <Svg source={logoSvg(mood)} alt="PRaline" width={44} height={44} />
+          })()
+        : e.surface === 'terminal'
+          ? (() => {
+              const { Image } = $.ui.resolve(e)
+              return (
+                <Image
+                  source={{ rgba: logoRgba(mood), width: LOGO_SIZE, height: LOGO_SIZE }}
+                  columns={6}
+                  rows={3}
+                  alt="🍫"
+                />
+              )
+            })()
+          : null
+
     const header = (
       <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+        <Box flexDirection="row" gap={1} alignItems="center">
+        {mascot}
         <Box flexDirection="column">
           <Text weight="semibold" size="heading">
             Open pull requests
+          </Text>
+          <Text color="claude" size="footnote">
+            {moodLine}
           </Text>
           <Text dimColor size="footnote">
             {view.data ? view.data.repo : 'this repository'}
             {view.data && !checkout ? ' · no local checkout, so no verdicts, drafts or new marks' : ''}
             {view.status === 'loading' ? ' · refreshing…' : ''}
           </Text>
+        </Box>
         </Box>
         <Button key="refresh" label="Refresh" hotkey="r" onPress={() => loadPrs($)} />
       </Box>
@@ -572,13 +630,18 @@ export const register: Register = on => {
         {header}
         {toolbar}
 
-        {view.status === 'error' && <Text color="error">Could not list PRs: {view.error}</Text>}
-        {view.status === 'idle' && <Text dimColor>Press Refresh to load the open PRs.</Text>}
+        {view.status === 'error' && (
+          <Box flexDirection="column">
+            <Text color="error">Could not list PRs: {view.error}</Text>
+            <Text dimColor size="footnote">Press r to try again.</Text>
+          </Box>
+        )}
+        {view.status === 'loading' && !view.data && <Text dimColor>Gathering pull requests…</Text>}
         {view.status === 'ready' && rows.length === 0 && (
-          <Text color="success">No open pull requests. Enjoy the quiet.</Text>
+          <Text color="success">✓ No open pull requests. Chocolate break?</Text>
         )}
         {view.status === 'ready' && rows.length > 0 && listed.length === 0 && (
-          <Text dimColor>Only draft PRs are open. Tick Show draft PRs to list them.</Text>
+          <Text dimColor>Just drafts sleeping here. Tick Show draft PRs to see them.</Text>
         )}
 
         {listed.map(pr => {
@@ -603,28 +666,35 @@ export const register: Register = on => {
               key={`pr-${pr.number}`}
               flexDirection="column"
               borderStyle={inBatch ? 'double' : 'round'}
-              borderColor={inBatch ? 'suggestion' : pr.state === 'seen' ? 'subtle' : 'claude'}
+              borderColor={inBatch ? 'suggestion' : pr.state === 'seen' && !pr.review_draft ? 'subtle' : 'claude'}
               paddingX={1}
               gap={0}
             >
               <Link href={pr.url} label={`#${pr.number}  ${pr.title}`} />
-              <Text dimColor size="footnote">
-                {pr.author} · updated {ago(pr.updated_at)}
-                {chips.length ? <Text color="claude"> · {chips.join(' · ')}</Text> : null}
-              </Text>
-              {pr.blurb ? (
-                <Text maxLines={3}>{pr.blurb}</Text>
-              ) : (
-                <Text dimColor italic>
-                  No description.
+              <Text size="footnote">
+                <Text dimColor>
+                  {pr.author} · updated {ago(pr.updated_at)}
                 </Text>
-              )}
-              <Text size="footnote" dimColor={!pr.praline}>
+                {chips.map(chip => (
+                  <Text key={chip} color={CHIP_COLOR[chip] ?? 'suggestion'}>
+                    {`  (${chip})`}
+                  </Text>
+                ))}
+              </Text>
+              {pr.blurb ? <Text maxLines={2}>{pr.blurb}</Text> : null}
+              <Text size="footnote">
                 🍫{' '}
-                {pr.praline
-                  ? `${pr.praline.verdict}, ${ago(pr.praline.reviewed_at)}` +
-                    (pr.praline.behind ? ' · new commits since' : '')
-                  : 'Not reviewed by PRaline yet'}
+                {pr.praline ? (
+                  <Text>
+                    <Text weight="semibold" color={verdictColor(pr.praline.verdict)}>
+                      {pr.praline.verdict}
+                    </Text>
+                    <Text dimColor> · {ago(pr.praline.reviewed_at)}</Text>
+                    {pr.praline.behind ? <Text color="warning"> · new commits since</Text> : null}
+                  </Text>
+                ) : (
+                  <Text dimColor>Waiting for a first taste</Text>
+                )}
               </Text>
 
               <Box flexDirection="row" flexWrap="wrap" gap={1} marginTop={1} alignItems="center">
