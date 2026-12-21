@@ -288,6 +288,25 @@ test('a command argument points the pane at another repo', async ($, on) => {
   await ui.unmount()
 })
 
+test('#N after the target opens the pane on that PR: first in the list, thread shown', async ($, on) => {
+  const argvs: string[][] = []
+  const other = { ...PRS.prs[0]!, number: 7, title: 'Another one', url: 'https://github.com/o/r/pull/7' }
+  engine(on, { prs: { ...PRS, prs: [other, ...PRS.prs] }, comments: COMMENTS }, [], argvs)
+  const ui = await $.ui.mount(pane('praline-prs', 'desktop'))
+  await $.command.run({ command: 'praline-prs', args: 'cli/cli#12' } as Parameters<typeof $.command.run>[0])
+  await ui.press({ key: 'refresh' })
+  // The repo is the target without the number, and the thread of PR 12 was asked for.
+  expect(argvs.some(argv => argv.includes('--repo') && argv.includes('cli/cli'))).toBe(true)
+  expect(argvs.some(argv => argv.slice(-3).join(' ') === 'data comments 12')).toBe(true)
+  const links = await ui.findAll({ type: 'Link', text: /^#\d+\s/ })
+  expect(links[0]?.text).toMatch(/^#12\s/)
+
+  await $.command.run({ command: 'praline-prs', args: 'cli/cli#999' } as Parameters<typeof $.command.run>[0])
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /PR #999 is not open in this repo/ })).toBeTruthy()
+  await ui.unmount()
+})
+
 test('a PRaline failure is shown, not swallowed', async ($, on) => {
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin' } }))
   on('session.cwd', () => ({ value: '/repo' }))
